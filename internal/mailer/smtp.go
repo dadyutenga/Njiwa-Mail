@@ -94,6 +94,7 @@ type SMTP struct {
 
 	poolMu sync.Mutex
 	idle   []idleSMTP
+	closed bool
 }
 
 func NewSMTP(cfg SMTPConfig) *SMTP {
@@ -124,6 +125,7 @@ func (s *SMTP) Close() {
 		return
 	}
 	s.poolMu.Lock()
+	s.closed = true
 	idle := s.idle
 	s.idle = nil
 	s.poolMu.Unlock()
@@ -286,6 +288,9 @@ func (s *SMTP) takeIdle() (idleSMTP, bool) {
 	}
 	s.poolMu.Lock()
 	defer s.poolMu.Unlock()
+	if s.closed {
+		return idleSMTP{}, false
+	}
 	now := time.Now()
 	for len(s.idle) > 0 {
 		n := len(s.idle) - 1
@@ -313,7 +318,7 @@ func (s *SMTP) release(cl *smtp.Client, conn net.Conn, reuse bool) {
 	}
 	s.poolMu.Lock()
 	defer s.poolMu.Unlock()
-	if len(s.idle) >= s.cfg.PoolSize {
+	if s.closed || len(s.idle) >= s.cfg.PoolSize {
 		cl.Close()
 		return
 	}
@@ -322,7 +327,13 @@ func (s *SMTP) release(cl *smtp.Client, conn net.Conn, reuse bool) {
 
 func (s *SMTP) acquire(ctx context.Context) (*smtp.Client, net.Conn, *Result) {
 	if c, ok := s.takeIdle(); ok {
-		s.deadline(ctx, c.conn, s.cfg.Timeout)
+		// A silent idle socket must fail quickly so a fresh dial still has
+		// most of the send window.
+		probe := 2 * time.Second
+		if s.cfg.ConnectTimeout > 0 && s.cfg.ConnectTimeout < probe {
+			probe = s.cfg.ConnectTimeout
+		}
+		s.deadline(ctx, c.conn, probe)
 		if err := c.cl.Noop(); err != nil {
 			c.cl.Close()
 		} else {

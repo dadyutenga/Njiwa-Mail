@@ -161,6 +161,29 @@ func TestSMTPPoolDropsUnknownOutcome(t *testing.T) {
 	}
 }
 
+func TestSMTPCloseDropsPooledSessions(t *testing.T) {
+	srv, pool, port := startSMTP(t, scenario{})
+	c := smtpClient(port, pool)
+	if r := c.Send(context.Background(), env1()); r.Outcome != mailer.Accepted {
+		t.Fatalf("first send: %+v", r)
+	}
+	c.Close()
+	if r := c.Send(context.Background(), env1()); r.Outcome != mailer.Accepted {
+		t.Fatalf("send after close: %+v", r)
+	}
+	srv.mu.Lock()
+	auths := 0
+	for _, cmd := range srv.cmds {
+		if strings.HasPrefix(cmd, "AUTH") {
+			auths++
+		}
+	}
+	srv.mu.Unlock()
+	if auths < 2 {
+		t.Fatalf("closed pool reused a session: auth=%d cmds=%v", auths, srv.cmds)
+	}
+}
+
 func TestCustomHeaderAndFailover(t *testing.T) {
 	raw, err := mailer.Build(mailer.Message{FromEmail: liveFrom, To: testRcpt, Subject: "s", Text: "t", HTML: "<p>t</p>", MessageID: "a@b.c", Date: time.Now(), Extra: map[string]string{"X-App": "billing"}})
 	if err != nil || !strings.Contains(string(raw), "X-App: billing") {

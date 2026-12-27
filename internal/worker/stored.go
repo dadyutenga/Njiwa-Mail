@@ -55,6 +55,9 @@ func (t *StoredTransport) load(ctx context.Context) (*mailer.SMTP, service.Trans
 	}
 	t.seenPin, t.seenUpdated = a.Pin(), a.Updated
 	if !a.OK {
+		if t.smtp != nil {
+			t.smtp.Close()
+		}
 		t.smtp, t.pin = nil, service.TransportPin{}
 		return nil, t.pin
 	}

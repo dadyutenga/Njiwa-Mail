@@ -325,6 +325,24 @@ WHERE id=$1 AND lease_token=$2::uuid AND state='submitting'`, c.ID, c.Token, lea
 	return tag.RowsAffected() == 1, nil
 }
 
+// ReleaseUnsentClaim returns a claimed message to the queue when processing
+// never started a submission. The claim already counted an attempt, so that
+// attempt is undone. A lost lease is left alone.
+func (s *Service) ReleaseUnsentClaim(ctx context.Context, c Claimed) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `UPDATE messages SET
+  state = CASE WHEN attempts <= 1 THEN 'queued' ELSE 'retry_wait' END,
+  attempts = GREATEST(attempts - 1, 0),
+  next_attempt_at = now(),
+  lease_token = NULL,
+  lease_expires_at = NULL,
+  updated_at = now()
+WHERE id=$1 AND lease_token=$2::uuid AND state='submitting'`, c.ID, c.Token)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // ReapLeases moves submissions whose lease expired to unknown. A worker that
 // died after starting SMTP may have had the message accepted, so we never
 // retry automatically.

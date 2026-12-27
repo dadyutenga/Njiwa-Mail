@@ -332,7 +332,17 @@ func (w *Worker) lost(c service.Claimed, err error) {
 
 func (w *Worker) process(ctx context.Context, c service.Claimed) {
 	if ok, err := w.Svc.ExtendLease(ctx, c, w.Lease); err != nil {
-		w.lost(c, err)
+		// The message was claimed and has not been sent. Put it back so a
+		// shutdown or a brief database error cannot leave it submitting
+		// until the lease reaper marks it unknown.
+		rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		released, rerr := w.Svc.ReleaseUnsentClaim(rctx, c)
+		cancel()
+		if rerr != nil || !released {
+			w.lost(c, err)
+		} else {
+			slog.Warn("lease refresh failed; message returned to the queue", "id", c.ID, "err", err)
+		}
 		return
 	} else if !ok {
 		w.lost(c, nil)
