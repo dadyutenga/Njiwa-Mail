@@ -24,6 +24,7 @@ x-app: &app
     DATABASE_URL: postgres://mail:${POSTGRES_PASSWORD}@postgres:5432/mail?sslmode=disable
     LISTEN_ADDR: 0.0.0.0:8080
     DATA_DIR: /var/lib/njiwa-mail
+    GOMEMLIMIT: 230MiB
   networks: [internal]
   read_only: true
   security_opt: ["no-new-privileges:true"]
@@ -45,6 +46,7 @@ services:
     depends_on:
       api: { condition: service_healthy }
       docs: { condition: service_healthy }
+    deploy: { resources: { limits: { memory: 128m } } }
 
   # Public documentation on the same origin as the dashboard (/docs). The
   # dashboard container proxies those paths here, so a default install does
@@ -80,6 +82,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: mail
     volumes: ["pgdata:/var/lib/postgresql/data"]
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "effective_cache_size=256MB", "-c", "maintenance_work_mem=64MB", "-c", "max_connections=200", "-c", "work_mem=4MB"]
     # Never published. A fixed address on Njiwa's own network lets host
     # commands (installer -record, the mta-log unit) reach it with a stable
     # DATABASE_URL: postgres://mail:<password>@${NJIWA_DB_IP}:5432/mail
@@ -106,6 +109,7 @@ services:
       # What the dashboard's SMTP relay page shows, and where its test connects.
       RELAY_PUBLIC_PORT: ${RELAY_PUBLIC_PORT:-${NJIWA_RELAY_PORT:-2587}}
       RELAY_PROBE_ADDR: ${RELAY_PROBE_ADDR:-relay:2587}
+      GOMEMLIMIT: 345MiB
     ports: ["127.0.0.1:${NJIWA_API_PORT:-8080}:8080"]   # reverse proxy (HTTPS) terminates in front
     volumes: ["maildata:/var/lib/njiwa-mail"]   # serves inbound attachments
     depends_on:

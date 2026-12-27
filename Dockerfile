@@ -15,7 +15,7 @@ FROM alpine:3.20
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 dmail \
  && mkdir -p /var/lib/njiwa-mail && chown 10001:10001 /var/lib/njiwa-mail
 COPY --from=build /out/njiwa-mail /usr/local/bin/njiwa-mail
-COPY --from=build /out/njiwa-mail /usr/local/bin/dmctl
+RUN ln -s /usr/local/bin/njiwa-mail /usr/local/bin/dmctl
 USER 10001
 VOLUME /var/lib/njiwa-mail
 EXPOSE 8080 2525
