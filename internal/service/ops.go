@@ -34,14 +34,26 @@ var settingDefaults = map[string]struct{ def, min, max int }{
 
 func (s *Service) settingInt(ctx context.Context, key string) int {
 	d := settingDefaults[key]
+	s.setMu.Lock()
+	if hit, ok := s.setCache[key]; ok && time.Since(hit.at) < 2*time.Second {
+		s.setMu.Unlock()
+		return hit.n
+	}
+	s.setMu.Unlock()
 	var raw []byte
-	if err := s.Pool.QueryRow(ctx, `SELECT value FROM settings WHERE key=$1`, key).Scan(&raw); err != nil {
-		return d.def
+	n := d.def
+	if err := s.Pool.QueryRow(ctx, `SELECT value FROM settings WHERE key=$1`, key).Scan(&raw); err == nil {
+		var v int
+		if json.Unmarshal(raw, &v) == nil && v >= d.min && v <= d.max {
+			n = v
+		}
 	}
-	var n int
-	if json.Unmarshal(raw, &n) != nil || n < d.min || n > d.max {
-		return d.def
+	s.setMu.Lock()
+	if s.setCache == nil {
+		s.setCache = map[string]settingHit{}
 	}
+	s.setCache[key] = settingHit{n: n, at: time.Now()}
+	s.setMu.Unlock()
 	return n
 }
 
@@ -78,6 +90,9 @@ ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, k, v); 
 	if err := tx.Commit(ctx); err != nil {
 		return unavailable("commit", err)
 	}
+	s.setMu.Lock()
+	s.setCache = nil
+	s.setMu.Unlock()
 	return nil
 }
 

@@ -167,6 +167,9 @@ func (s *Service) UpdateChatWidget(ctx context.Context, sc *Scope, id string, in
 	if tag.RowsAffected() == 0 {
 		return errChatFound
 	}
+	s.chatMu.Lock()
+	delete(s.chatCache, id)
+	s.chatMu.Unlock()
 	return nil
 }
 
@@ -228,10 +231,22 @@ func (s *Service) ChatOrigins(ctx context.Context, id string) ([]string, error) 
 	if err := s.chatOn(); err != nil {
 		return nil, err
 	}
+	s.chatMu.Lock()
+	if hit, ok := s.chatCache[id]; ok && time.Since(hit.at) < 5*time.Second {
+		s.chatMu.Unlock()
+		return append([]string(nil), hit.origins...), nil
+	}
+	s.chatMu.Unlock()
 	w, err := s.chatWidget(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	s.chatMu.Lock()
+	if s.chatCache == nil {
+		s.chatCache = map[string]chatOriginHit{}
+	}
+	s.chatCache[id] = chatOriginHit{origins: append([]string(nil), w.Origins...), at: time.Now()}
+	s.chatMu.Unlock()
 	return w.Origins, nil
 }
 

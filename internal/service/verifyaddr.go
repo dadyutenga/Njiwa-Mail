@@ -33,21 +33,31 @@ func (s *Service) VerifyAddresses(ctx context.Context, envID string, emails []st
 		return nil, unavailable("verify_setup", err)
 	}
 	out := make([]VerifiedAddress, 0, len(emails))
+	hashes := make([][]byte, 0, len(emails))
 	for _, e := range emails {
 		r := VerifiedAddress{Check: s.verifier.Verify(ctx, e)}
-		if r.Syntax {
-			h := s.Box.MAC("recipient", []byte(r.Email))
-			err := s.Pool.QueryRow(ctx, `SELECT
-  EXISTS (SELECT 1 FROM suppressions WHERE environment_id=$1 AND recipient_hash=$2),
-  EXISTS (SELECT 1 FROM bulk_unsubscribes WHERE environment_id=$1 AND recipient_hash=$2)`, envID, h).Scan(&r.Suppressed, &r.Unsubscribed)
-			if err != nil {
-				return nil, unavailable("verify_lookup", err)
-			}
-			if r.Suppressed {
-				r.Reasons = append(r.Reasons, "suppressed")
-			}
-		}
 		out = append(out, r)
+		if r.Syntax {
+			hashes = append(hashes, s.Box.MAC("recipient", []byte(r.Email)))
+		}
+	}
+	blocked, err := s.blockedRecipients(ctx, envID, hashes)
+	if err != nil {
+		return nil, err
+	}
+	hi := 0
+	for i := range out {
+		if !out[i].Syntax {
+			continue
+		}
+		switch blocked[string(hashes[hi])] {
+		case "suppressed":
+			out[i].Suppressed = true
+			out[i].Reasons = append(out[i].Reasons, "suppressed")
+		case "unsubscribed":
+			out[i].Unsubscribed = true
+		}
+		hi++
 	}
 	return out, nil
 }

@@ -140,15 +140,9 @@ var customHeaderRe = regexp.MustCompile(`^X-[A-Za-z0-9-]{1,40}$`)
 func invalid(code string) error { return newErr(422, code) }
 
 func (s *Service) validate(ctx context.Context, p *Principal, body []byte) (*validated, error) {
-	var req SendRequest
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		return nil, invalid("invalid_request")
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, invalid("invalid_request")
+	req, err := decodeSendRequest(body)
+	if err != nil {
+		return nil, err
 	}
 	return s.validateRequest(ctx, p, req, nil)
 }
@@ -496,11 +490,29 @@ func allowlisted(list []string, email string) bool {
 // Accept validates, then atomically (quota + message + event) persists a
 // message. It returns only after the transaction has committed.
 func (s *Service) Accept(ctx context.Context, p *Principal, idemKey string, body []byte) (*Accepted, error) {
-	var probe struct {
-		Template, Subject, HTML, Text string
+	req, err := decodeSendRequest(body)
+	if err != nil {
+		return nil, err
 	}
-	_ = json.Unmarshal(body, &probe)
-	raw := probe.Template == "" && (probe.Subject != "" || probe.HTML != "" || probe.Text != "")
+	return s.acceptRequest(ctx, p, idemKey, req)
+}
+
+func decodeSendRequest(body []byte) (SendRequest, error) {
+	var req SendRequest
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return req, invalid("invalid_request")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return req, invalid("invalid_request")
+	}
+	return req, nil
+}
+
+func (s *Service) acceptRequest(ctx context.Context, p *Principal, idemKey string, req SendRequest) (*Accepted, error) {
+	raw := req.Template == "" && (req.Subject != "" || req.HTML != "" || req.Text != "")
 	if raw {
 		if !p.HasScope(ScopeSendRaw) {
 			return nil, newErr(403, "missing_scope")
@@ -511,7 +523,7 @@ func (s *Service) Accept(ctx context.Context, p *Principal, idemKey string, body
 	if !idemRe.MatchString(idemKey) {
 		return nil, invalid("idempotency_key_invalid")
 	}
-	v, err := s.validate(ctx, p, body)
+	v, err := s.validateRequest(ctx, p, req, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -733,7 +745,7 @@ ON CONFLICT (project_id, environment_id, idempotency_key) DO NOTHING`,
 	if _, err := tx.Exec(ctx, `INSERT INTO message_events(message_id, event_type) VALUES ($1,'accepted')`, id); err != nil {
 		return nil, false, unavailable("event", err)
 	}
-	if _, err := tx.Exec(ctx, `UPDATE sender_identities SET last_used_at=now() WHERE environment_id=$1 AND email=$2`, p.EnvironmentID, v.from); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE sender_identities SET last_used_at=now() WHERE environment_id=$1 AND email=$2 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')`, p.EnvironmentID, v.from); err != nil {
 		return nil, false, unavailable("sender_used", err)
 	}
 	if v.copy != nil {

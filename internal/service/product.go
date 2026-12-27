@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -52,18 +53,18 @@ func (s *Service) AcceptBatch(ctx context.Context, p *Principal, messages []json
 	out := make([]BatchResult, len(messages))
 	for i, raw := range messages {
 		out[i].Index = i
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(raw, &fields) != nil {
+		var item struct {
+			SendRequest
+			IdempotencyKey string `json:"idempotency_key"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&item); err != nil {
 			out[i].Status, out[i].Code = 422, "invalid_request"
 			continue
 		}
-		var key string
-		if k, ok := fields["idempotency_key"]; ok {
-			_ = json.Unmarshal(k, &key)
-			delete(fields, "idempotency_key")
-		}
-		body, _ := json.Marshal(fields)
-		acc, err := s.Accept(ctx, p, key, body)
+		acc, err := s.acceptRequest(ctx, p, item.IdempotencyKey, item.SendRequest)
 		if err != nil {
 			e, _ := IsError(err)
 			if e == nil {

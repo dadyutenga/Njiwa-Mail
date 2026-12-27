@@ -91,7 +91,25 @@ func (s *Service) UpsertContact(ctx context.Context, sc *Scope, in ContactInput)
 	return id, created, nil
 }
 
+func (s *Service) upsertContactLimited(ctx context.Context, tx *db.Tx, sc *Scope, in ContactInput, update bool, limit, have int) (string, bool, error) {
+	email, ok := NormalizeEmail(in.Email)
+	if !ok {
+		return "", false, invalid("invalid_email")
+	}
+	hash := s.Box.MAC("recipient", []byte(email))
+	var id string
+	err := tx.QueryRow(ctx, `SELECT id::text FROM contacts WHERE environment_id=$1 AND email_hash=$2`, sc.EnvID, hash).Scan(&id)
+	if errors.Is(err, db.ErrNoRows) && limit > 0 && have >= limit {
+		return "", false, &Error{Status: 422, Code: "contact_limit_reached", Message: "this project's plan allows no more contacts"}
+	}
+	return s.upsertContactTxSkipLimit(ctx, tx, sc, in, update, true)
+}
+
 func (s *Service) upsertContactTx(ctx context.Context, tx *db.Tx, sc *Scope, in ContactInput, update bool) (string, bool, error) {
+	return s.upsertContactTxSkipLimit(ctx, tx, sc, in, update, false)
+}
+
+func (s *Service) upsertContactTxSkipLimit(ctx context.Context, tx *db.Tx, sc *Scope, in ContactInput, update, skipLimit bool) (string, bool, error) {
 	email, ok := NormalizeEmail(in.Email)
 	if !ok {
 		return "", false, invalid("invalid_email")
@@ -107,8 +125,10 @@ func (s *Service) upsertContactTx(ctx context.Context, tx *db.Tx, sc *Scope, in 
 	err = tx.QueryRow(ctx, `SELECT id::text, data_enc FROM contacts WHERE environment_id=$1 AND email_hash=$2`, sc.EnvID, hash).Scan(&id, &enc)
 	switch {
 	case errors.Is(err, db.ErrNoRows):
-		if err := checkContactLimitTx(ctx, tx, sc.ProjectID); err != nil {
-			return "", false, err
+		if !skipLimit {
+			if err := checkContactLimitTx(ctx, tx, sc.ProjectID); err != nil {
+				return "", false, err
+			}
 		}
 		id = secure.NewUUID()
 		sealed, err := s.Box.Seal(mustJSON(contactData{Email: email, Name: name}), []byte("contact:"+id))
@@ -555,6 +575,14 @@ func (s *Service) ImportContacts(ctx context.Context, sc *Scope, in ImportInput,
 			}
 		}
 	}
+	limit, have := 0, 0
+	if !dryRun {
+		var err error
+		limit, have, err = contactLimitTx(ctx, tx, sc.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	addErr := func(row int, reason string) {
 		rep.Invalid++
 		if len(rep.Errors) < 100 {
@@ -590,7 +618,7 @@ func (s *Service) ImportContacts(ctx context.Context, sc *Scope, in ImportInput,
 		if dryRun {
 			continue
 		}
-		id, created, err := s.upsertContactTx(ctx, tx, sc, ci, in.UpdateExisting)
+		id, created, err := s.upsertContactLimited(ctx, tx, sc, ci, in.UpdateExisting, limit, have)
 		if err != nil {
 			var e *Error
 			if errors.As(err, &e) && e.Status < 500 {
@@ -598,6 +626,9 @@ func (s *Service) ImportContacts(ctx context.Context, sc *Scope, in ImportInput,
 				continue
 			}
 			return nil, err
+		}
+		if created {
+			have++
 		}
 		switch {
 		case created:

@@ -148,6 +148,22 @@ type Service struct {
 
 	tplMu    sync.Mutex
 	tplCache map[string]cachedContent
+
+	setMu    sync.Mutex
+	setCache map[string]settingHit
+
+	chatMu    sync.Mutex
+	chatCache map[string]chatOriginHit
+}
+
+type settingHit struct {
+	n  int
+	at time.Time
+}
+
+type chatOriginHit struct {
+	origins []string
+	at      time.Time
 }
 
 type cachedContent struct {
@@ -258,6 +274,9 @@ func (p Page) norm() Page {
 	}
 	if p.Offset < 0 {
 		p.Offset = 0
+	}
+	if p.Offset > 10000 {
+		p.Offset = 10000
 	}
 	return p
 }

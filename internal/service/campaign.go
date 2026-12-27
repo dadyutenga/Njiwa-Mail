@@ -140,6 +140,12 @@ func (s *Service) CheckCampaignRecipients(ctx context.Context, sc *Scope, text s
 	}
 	rep := &RecipientReport{Columns: cols}
 	seen := map[string]bool{}
+	type cand struct {
+		email string
+		hash  []byte
+		vars  map[string]string
+	}
+	var cands []cand
 	for _, r := range list {
 		e, ok := NormalizeEmail(strings.ToLower(r.Email))
 		if !ok {
@@ -151,23 +157,29 @@ func (s *Service) CheckCampaignRecipients(ctx context.Context, sc *Scope, text s
 			continue
 		}
 		seen[e] = true
-		h := s.Box.MAC("recipient", []byte(e))
-		var reason string
-		if err := s.Pool.QueryRow(ctx, `SELECT CASE
-  WHEN EXISTS (SELECT 1 FROM suppressions WHERE environment_id=$1 AND recipient_hash=$2) THEN 'suppressed'
-  WHEN EXISTS (SELECT 1 FROM bulk_unsubscribes WHERE environment_id=$1 AND recipient_hash=$2) THEN 'unsubscribed' ELSE '' END`, sc.EnvID, h).Scan(&reason); err != nil {
-			return nil, unavailable("recipient_check", err)
-		}
-		switch {
-		case reason == "suppressed":
-			rep.Suppressed = append(rep.Suppressed, e)
-		case reason == "unsubscribed":
-			rep.Unsubscribed = append(rep.Unsubscribed, e)
-		case p.Mode == "live" && p.RestrictRecipients && !allowlisted(p.Allowlist, e):
-			rep.NotAllowed = append(rep.NotAllowed, e)
+		cands = append(cands, cand{email: e, hash: s.Box.MAC("recipient", []byte(e)), vars: r.Vars})
+	}
+	hashes := make([][]byte, len(cands))
+	for i, c := range cands {
+		hashes[i] = c.hash
+	}
+	blocked, err := s.blockedRecipients(ctx, sc.EnvID, hashes)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range cands {
+		switch blocked[string(c.hash)] {
+		case "suppressed":
+			rep.Suppressed = append(rep.Suppressed, c.email)
+		case "unsubscribed":
+			rep.Unsubscribed = append(rep.Unsubscribed, c.email)
 		default:
+			if p.Mode == "live" && p.RestrictRecipients && !allowlisted(p.Allowlist, c.email) {
+				rep.NotAllowed = append(rep.NotAllowed, c.email)
+				continue
+			}
 			rep.Valid++
-			rep.recipients = append(rep.recipients, parsedRecipient{Email: e, Vars: r.Vars})
+			rep.recipients = append(rep.recipients, parsedRecipient{Email: c.email, Vars: c.vars})
 		}
 	}
 	rep.Duplicates, rep.Invalid, rep.Suppressed = capList(rep.Duplicates), capList(rep.Invalid), capList(rep.Suppressed)
@@ -176,6 +188,41 @@ func (s *Service) CheckCampaignRecipients(ctx context.Context, sc *Scope, text s
 		rep.Columns = []string{}
 	}
 	return rep, nil
+}
+
+// blockedRecipients returns suppression or unsubscribe reasons for the given
+// recipient hashes. Lookups are batched so a large campaign check is not one
+// query per address.
+func (s *Service) blockedRecipients(ctx context.Context, envID string, hashes [][]byte) (map[string]string, error) {
+	out := map[string]string{}
+	if len(hashes) == 0 {
+		return out, nil
+	}
+	hexes := make([]string, len(hashes))
+	for i, h := range hashes {
+		hexes[i] = hex.EncodeToString(h)
+	}
+	rows, err := s.Pool.Query(ctx, `
+SELECT h, CASE
+  WHEN EXISTS (SELECT 1 FROM suppressions s WHERE s.environment_id=$1 AND s.recipient_hash=decode(h,'hex')) THEN 'suppressed'
+  WHEN EXISTS (SELECT 1 FROM bulk_unsubscribes u WHERE u.environment_id=$1 AND u.recipient_hash=decode(h,'hex')) THEN 'unsubscribed'
+  ELSE '' END
+FROM unnest($2::text[]) AS h`, envID, hexes)
+	if err != nil {
+		return nil, unavailable("recipient_check", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var h, reason string
+		if err := rows.Scan(&h, &reason); err != nil {
+			return nil, unavailable("recipient_check", err)
+		}
+		if reason != "" {
+			raw, _ := hex.DecodeString(h)
+			out[string(raw)] = reason
+		}
+	}
+	return out, rows.Err()
 }
 
 // campaignSenderReady is true when the sender's domain is verified for sending.
@@ -303,25 +350,38 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id::te
 	if err != nil {
 		return "", nil, unavailable("campaign_create", err)
 	}
-	for _, r := range rep.recipients {
-		h := s.Box.MAC("recipient", []byte(r.Email))
-		enc, err := s.Box.Seal([]byte(r.Email), []byte("campaign:"+id))
-		if err != nil {
-			return "", nil, unavailable("seal", err)
+	const batch = 200
+	for start := 0; start < len(rep.recipients); start += batch {
+		end := start + batch
+		if end > len(rep.recipients) {
+			end = len(rep.recipients)
 		}
-		var varsEnc []byte
-		if len(r.Vars) > 0 {
-			vb, _ := json.Marshal(r.Vars)
-			if varsEnc, err = s.Box.Seal(vb, []byte("campaign-vars:"+id)); err != nil {
+		chunk := rep.recipients[start:end]
+		hashes := make([]string, len(chunk))
+		masked := make([]string, len(chunk))
+		emails := make([][]byte, len(chunk))
+		vars := make([][]byte, len(chunk))
+		contacts := make([]string, len(chunk))
+		for i, r := range chunk {
+			hashes[i] = hex.EncodeToString(s.Box.MAC("recipient", []byte(r.Email)))
+			masked[i] = maskEmail(r.Email)
+			enc, err := s.Box.Seal([]byte(r.Email), []byte("campaign:"+id))
+			if err != nil {
 				return "", nil, unavailable("seal", err)
 			}
+			emails[i] = enc
+			if len(r.Vars) > 0 {
+				vb, _ := json.Marshal(r.Vars)
+				if vars[i], err = s.Box.Seal(vb, []byte("campaign-vars:"+id)); err != nil {
+					return "", nil, unavailable("seal", err)
+				}
+			}
+			contacts[i] = r.ContactID
 		}
-		var contactID *string
-		if r.ContactID != "" {
-			contactID = &r.ContactID
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO campaign_recipients(campaign_id, recipient_hash, recipient_masked, email_enc, vars_enc, contact_id) VALUES ($1,$2,$3,$4,$5,$6)
-ON CONFLICT DO NOTHING`, id, h, maskEmail(r.Email), enc, varsEnc, contactID); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO campaign_recipients(campaign_id, recipient_hash, recipient_masked, email_enc, vars_enc, contact_id)
+SELECT $1::uuid, decode(h,'hex'), m, e, v, NULLIF(c,'')::uuid
+FROM unnest($2::text[], $3::text[], $4::bytea[], $5::bytea[], $6::text[]) AS t(h, m, e, v, c)
+ON CONFLICT DO NOTHING`, id, hashes, masked, emails, vars, contacts); err != nil {
 			return "", nil, unavailable("campaign_recipient", err)
 		}
 	}
@@ -799,14 +859,35 @@ func errCode(err error) string {
 
 // fill replaces {{name}} placeholders with per-recipient values.
 func fill(body string, vars map[string]string, escape bool) string {
-	for k, v := range vars {
-		if escape {
-			v = html.EscapeString(v)
-		}
-		body = strings.ReplaceAll(body, "{{"+k+"}}", v)
-		body = strings.ReplaceAll(body, "{{ "+k+" }}", v)
-		body = strings.ReplaceAll(body, "{{."+k+"}}", v)
-		body = strings.ReplaceAll(body, "{{ ."+k+" }}", v)
+	if len(vars) == 0 || !strings.Contains(body, "{{") {
+		return body
 	}
-	return body
+	var b strings.Builder
+	b.Grow(len(body))
+	for {
+		i := strings.Index(body, "{{")
+		if i < 0 {
+			b.WriteString(body)
+			return b.String()
+		}
+		b.WriteString(body[:i])
+		rest := body[i+2:]
+		j := strings.Index(rest, "}}")
+		if j < 0 {
+			b.WriteString(body[i:])
+			return b.String()
+		}
+		name := strings.TrimSpace(rest[:j])
+		name = strings.TrimPrefix(name, ".")
+		name = strings.TrimSpace(name)
+		if v, ok := vars[name]; ok {
+			if escape {
+				v = html.EscapeString(v)
+			}
+			b.WriteString(v)
+		} else {
+			b.WriteString(body[i : i+2+j+2])
+		}
+		body = rest[j+2:]
+	}
 }
