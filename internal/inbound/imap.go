@@ -71,8 +71,13 @@ func PollOnce(ctx context.Context, cfg IMAPConfig, svc *service.Service) (int, e
 	if err := c.cmd(fmt.Sprintf("LOGIN %s %s", imapQuote(cfg.Username), imapQuote(cfg.Password))); err != nil {
 		return 0, err
 	}
-	if err := c.cmd("SELECT " + imapQuote(cfg.Mailbox)); err != nil {
+	selected, err := c.cmdLines("SELECT " + imapQuote(cfg.Mailbox))
+	if err != nil {
 		return 0, err
+	}
+	validity := imapUIDValidity(selected)
+	if validity == "" {
+		return 0, fmt.Errorf("imap UIDVALIDITY missing")
 	}
 	lines, err := c.cmdLines("UID SEARCH UNSEEN")
 	if err != nil {
@@ -99,7 +104,7 @@ func PollOnce(ctx context.Context, cfg IMAPConfig, svc *service.Service) (int, e
 			}
 			return stored, err
 		}
-		if err := spoolRaw(svc, cfg, uid, raw); err != nil {
+		if err := spoolRaw(svc, cfg, validity, uid, raw); err != nil {
 			slog.Error("imap spool failed", "uid", uid, "err", err)
 			continue
 		}
@@ -113,7 +118,7 @@ func PollOnce(ctx context.Context, cfg IMAPConfig, svc *service.Service) (int, e
 	return stored, nil
 }
 
-func spoolRaw(svc *service.Service, cfg IMAPConfig, uid string, raw []byte) error {
+func spoolRaw(svc *service.Service, cfg IMAPConfig, validity, uid string, raw []byte) error {
 	msg, err := mail.ReadMessage(bytes.NewReader(raw))
 	if err != nil {
 		return err
@@ -128,7 +133,7 @@ func spoolRaw(svc *service.Service, cfg IMAPConfig, uid string, raw []byte) erro
 	if from == "" || len(to) == 0 {
 		return fmt.Errorf("imap message has no envelope")
 	}
-	id := imapSpoolID(cfg.Host, cfg.Mailbox, uid)
+	id := imapSpoolID(cfg.Host, cfg.Mailbox, validity, uid)
 	if exists, err := svc.SpoolExists(context.Background(), id); err != nil {
 		return err
 	} else if exists {
@@ -138,14 +143,43 @@ func spoolRaw(svc *service.Service, cfg IMAPConfig, uid string, raw []byte) erro
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := writeSynced(svc.SpoolFile(id), raw); err != nil {
-		return err
+	path := svc.SpoolFile(id)
+	if err := writeSynced(path, raw); err != nil {
+		// A crash can leave the deterministic temp file behind. The spool row
+		// was not recorded, so remove that leftover and write again.
+		if _, statErr := os.Stat(path + ".tmp"); statErr == nil {
+			if exists, existsErr := svc.SpoolExists(context.Background(), id); existsErr != nil {
+				return existsErr
+			} else if exists {
+				return nil
+			}
+			_ = os.Remove(path + ".tmp")
+			err = writeSynced(path, raw)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	return svc.Spool(context.Background(), id, service.KindInbound, from, to, len(raw))
 }
 
-func imapSpoolID(host, mailbox, uid string) string {
-	sum := sha256.Sum256([]byte("imap\x00" + host + "\x00" + mailbox + "\x00" + uid))
+func imapUIDValidity(lines []string) string {
+	for _, line := range lines {
+		upper := strings.ToUpper(line)
+		i := strings.Index(upper, "UIDVALIDITY ")
+		if i < 0 {
+			continue
+		}
+		field := strings.TrimRight(strings.Fields(line[i+len("UIDVALIDITY "):])[0], "]")
+		if field != "" {
+			return field
+		}
+	}
+	return ""
+}
+
+func imapSpoolID(host, mailbox, validity, uid string) string {
+	sum := sha256.Sum256([]byte("imap\x00" + host + "\x00" + mailbox + "\x00" + validity + "\x00" + uid))
 	sum[6] = (sum[6] & 0x0f) | 0x40
 	sum[8] = (sum[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])

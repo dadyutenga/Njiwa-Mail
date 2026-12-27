@@ -81,6 +81,9 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	if s.TLS == nil && !s.Insecure {
 		return errors.New("relay: a TLS certificate is required (RELAY_TLS_CERT, RELAY_TLS_KEY)")
 	}
+	// Limit connections before wrapping TLS. go-smtp treats a session as
+	// encrypted only when the accepted connection is a *tls.Conn.
+	l = limitListener{Listener: l, sem: make(chan struct{}, 64)}
 	if s.Implicit {
 		l = tls.NewListener(l, s.TLS)
 	}
@@ -92,7 +95,7 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		srv.Shutdown(sctx)
 	}()
 	slog.Info("smtp relay listening", "addr", l.Addr().String(), "implicit_tls", s.Implicit)
-	err := srv.Serve(limitListener{Listener: l, sem: make(chan struct{}, 64)})
+	err := srv.Serve(l)
 	if errors.Is(err, smtp.ErrServerClosed) || ctx.Err() != nil {
 		return nil
 	}

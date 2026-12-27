@@ -124,6 +124,54 @@ func TestSMTPRelay(t *testing.T) {
 	}
 }
 
+func TestSMTPRelayImplicitTLS(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	e.provision("legacy-tls")
+	key, _, err := e.svc.CreateKey(ctx, "legacy-tls", "sandbox", []string{"emails:send_raw", "emails:read"}, "relay", 0)
+	e.must(err)
+	certPEM, keyPEM := pemPair(t, "relay.test")
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	e.must(err)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	e.must(err)
+	runCtx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	srv := &relay.Server{Svc: e.svc, Hostname: "relay.test", Implicit: true, TLS: &tls.Config{Certificates: []tls.Certificate{cert}}}
+	go func() { _ = srv.Serve(runCtx, l) }()
+	conn, err := tls.Dial("tcp", l.Addr().String(), &tls.Config{InsecureSkipVerify: true})
+	e.must(err)
+	c, err := smtp.NewClient(conn, "relay.test")
+	e.must(err)
+	defer c.Close()
+	if err := c.Auth(smtp.PlainAuth("", "apikey", key, "relay.test")); err != nil {
+		t.Fatalf("implicit TLS auth: %v", err)
+	}
+	msg := "From: " + liveFrom + "\nTo: " + testRcpt + "\nSubject: Implicit\nMessage-ID: <implicit@legacy.example>\n\nHello.\n"
+	if err := c.Mail(liveFrom); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Rcpt(testRcpt); err != nil {
+		t.Fatal(err)
+	}
+	w, err := c.Data()
+	e.must(err)
+	if _, err := w.Write([]byte(strings.ReplaceAll(msg, "\n", "\r\n"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Quit(); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	e.must(e.pool.QueryRow(ctx, `SELECT count(*) FROM messages m JOIN projects p ON p.id=m.project_id WHERE p.name='legacy-tls'`).Scan(&n))
+	if n != 1 {
+		t.Fatalf("implicit TLS relay stored %d messages", n)
+	}
+}
+
 func TestRelayRequests(t *testing.T) {
 	raw := []byte("From: a@example.com\r\nSubject: S\r\nReply-To: r@example.com\r\nMIME-Version: 1.0\r\n" +
 		"Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n<p>Hi</p>\r\n" +
