@@ -30,6 +30,8 @@ const (
 	spoolMaxAttempts = 5
 )
 
+var messageUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
 var localPartRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9._+-]{0,62}[a-z0-9])?$`)
 
 // clean makes a string safe for PostgreSQL text and JSON: valid UTF-8, no NUL.
@@ -132,6 +134,13 @@ func (s *Service) Spool(ctx context.Context, id, kind, from string, to []string,
 	_, err := s.Pool.Exec(ctx, `INSERT INTO inbound_spool(id, kind, envelope_from, envelope_to, path, size) VALUES ($1,$2,$3,$4,$5,$6)`,
 		id, kind, clean(strings.ToLower(from), 320), to, filepath.Join("spool", id+".eml"), size)
 	return err
+}
+
+// SpoolExists reports whether this spool id is already recorded.
+func (s *Service) SpoolExists(ctx context.Context, id string) (bool, error) {
+	var ok bool
+	err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM inbound_spool WHERE id=$1)`, id).Scan(&ok)
+	return ok, err
 }
 
 type SpoolItem struct {
@@ -273,10 +282,17 @@ ON CONFLICT (spool_id, envelope_to) DO NOTHING`,
 		}
 		ref := strings.Trim(headerOne(p.Headers, "In-Reply-To"), "<> ")
 		dmID := strings.TrimSpace(headerOne(p.Headers, "X-DM-Message-ID"))
-		if ref != "" || dmID != "" {
+		var dmUUID any
+		if messageUUID.MatchString(dmID) {
+			dmUUID = dmID
+		}
+		if ref != "" || dmUUID != nil {
 			if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET search_tsv=to_tsvector('simple', $2),
-in_reply_to_message_id=(SELECT id FROM messages WHERE environment_id=$5 AND (($3<>'' AND smtp_message_id=$3) OR ($4<>'' AND id::text=$4)) LIMIT 1) WHERE id=$1`,
-				id, clean(p.Subject+" "+p.HeaderFrom+" "+p.Text, 8000), ref, dmID, r.EnvironmentID); err != nil {
+in_reply_to_message_id=COALESCE(
+  (SELECT id FROM messages WHERE environment_id=$5 AND $4::uuid IS NOT NULL AND id=$4::uuid),
+  (SELECT id FROM messages WHERE environment_id=$5 AND $3<>'' AND smtp_message_id=$3 LIMIT 1)
+) WHERE id=$1`,
+				id, clean(p.Subject+" "+p.HeaderFrom+" "+p.Text, 8000), ref, dmUUID, r.EnvironmentID); err != nil {
 				return 0, err
 			}
 		} else {

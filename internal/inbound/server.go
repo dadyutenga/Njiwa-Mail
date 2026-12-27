@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/emersion/go-smtp"
@@ -40,6 +41,7 @@ type Server struct {
 	MaxBytes       int64
 	MaxRecipients  int
 	MaxAttachments int
+	MaxConns       int
 }
 
 // ParseSources parses a comma-separated list of IPs and CIDR ranges.
@@ -79,6 +81,41 @@ func (l filterListener) Accept() (net.Conn, error) {
 	}
 }
 
+type limitListener struct {
+	net.Listener
+	sem chan struct{}
+}
+
+func (l limitListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case l.sem <- struct{}{}:
+			return &limitConn{Conn: c, release: func() { <-l.sem }}, nil
+		default:
+			// Refuse immediately so a full cap cannot block Accept, including
+			// during shutdown after the listener is closed.
+			slog.Warn("inbound connection refused: too many sessions", "remote", c.RemoteAddr().String())
+			c.Close()
+		}
+	}
+}
+
+type limitConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *limitConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.release)
+	return err
+}
+
 func (s *Server) smtpServer() *smtp.Server {
 	if s.MaxBytes <= 0 {
 		s.MaxBytes = DefaultMaxBytes
@@ -116,7 +153,10 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		srv.Shutdown(sctx)
 	}()
 	slog.Info("inbound smtp listening", "addr", l.Addr().String(), "allowed_sources", len(s.AllowedSources))
-	err := srv.Serve(filterListener{Listener: l, s: s})
+	if s.MaxConns <= 0 {
+		s.MaxConns = 64
+	}
+	err := srv.Serve(limitListener{Listener: filterListener{Listener: l, s: s}, sem: make(chan struct{}, s.MaxConns)})
 	if errors.Is(err, smtp.ErrServerClosed) || ctx.Err() != nil {
 		return nil
 	}
@@ -235,7 +275,9 @@ func countSafely(raw []byte) (n int, ok bool) {
 // writeSynced writes via a temp file, fsyncs it, renames it into place and
 // fsyncs the directory, so the message survives a crash once this returns.
 func writeSynced(path string, data []byte) error {
-	tmp := path + ".tmp"
+	// A unique temp name lets concurrent writers of the same final path
+	// proceed without deleting each other's in-progress file.
+	tmp := path + "." + secure.NewUUID() + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
@@ -271,6 +313,14 @@ type Processor struct {
 	Batch int
 	// Resolver looks up DKIM keys for signed-mail evidence; nil = system DNS.
 	Resolver service.Resolver
+
+	dkimOnce sync.Once
+	dkimJobs chan dkimJob
+}
+
+type dkimJob struct {
+	to  []string
+	raw []byte
 }
 
 func (p *Processor) Run(ctx context.Context) {
@@ -345,7 +395,28 @@ func (p *Processor) process(ctx context.Context, it service.SpoolItem) (code str
 	}
 	// Mail from one of the project's own domains is evidence about its DKIM
 	// signing (D06). Best effort; it never affects what was stored.
-	p.Svc.RecordInboundDKIM(ctx, it.To, raw, p.Resolver)
+	p.queueDKIM(it.To, raw)
 	slog.Info("inbound processed", "spool", it.ID, "stored", n, "attachments", len(parsed.Attachments))
 	return ""
+}
+
+func (p *Processor) queueDKIM(to []string, raw []byte) {
+	p.dkimOnce.Do(func() {
+		p.dkimJobs = make(chan dkimJob, 8)
+		for i := 0; i < 2; i++ {
+			go func() {
+				for job := range p.dkimJobs {
+					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					p.Svc.RecordInboundDKIM(ctx, job.to, job.raw, p.Resolver)
+					cancel()
+				}
+			}()
+		}
+	})
+	job := dkimJob{to: append([]string(nil), to...), raw: append([]byte(nil), raw...)}
+	select {
+	case p.dkimJobs <- job:
+	default:
+		slog.Warn("inbound DKIM evidence skipped: checker busy")
+	}
 }

@@ -44,13 +44,18 @@ type Config struct {
 	CaptureRetention  time.Duration
 	UnknownPurge      time.Duration // payload purge for unknown/terminal rows (<= 24h)
 
-	WorkerPoll        time.Duration
-	WorkerBatch       int
-	WorkerConcurrency int
-	LeaseDuration     time.Duration
-	MaxAttempts       int
-	RetentionInterval time.Duration
-	LogLevel          string
+	WorkerPoll         time.Duration
+	WorkerBatch        int
+	WorkerConcurrency  int
+	WebhookBatch       int
+	WebhookConcurrency int
+	WebhookLease       time.Duration
+	WebhookTimeout     time.Duration
+	WebhookPoll        time.Duration
+	LeaseDuration      time.Duration
+	MaxAttempts        int
+	RetentionInterval  time.Duration
+	LogLevel           string
 
 	// ConsolePassword gates the read-only operator UI. Empty disables /console.
 	// It is not a project API key and must never be embedded in frontend code.
@@ -358,6 +363,21 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	if c.WorkerConcurrency, err = intVar("WORKER_CONCURRENCY", 4); err != nil {
+		return nil, err
+	}
+	if c.WebhookBatch, err = intVar("WEBHOOK_BATCH", 20); err != nil {
+		return nil, err
+	}
+	if c.WebhookConcurrency, err = intVar("WEBHOOK_CONCURRENCY", 4); err != nil {
+		return nil, err
+	}
+	if c.WebhookLease, err = durVar("WEBHOOK_LEASE", 60*time.Second); err != nil {
+		return nil, err
+	}
+	if c.WebhookTimeout, err = durVar("WEBHOOK_TIMEOUT", 10*time.Second); err != nil {
+		return nil, err
+	}
+	if c.WebhookPoll, err = durVar("WEBHOOK_POLL", 2*time.Second); err != nil {
 		return nil, err
 	}
 	if c.LeaseDuration, err = durVar("LEASE_DURATION", 90*time.Second); err != nil {

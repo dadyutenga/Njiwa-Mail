@@ -2,6 +2,7 @@ package test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/njiwa-tz/mail/internal/secure"
@@ -68,6 +69,22 @@ func TestInboundThreadingScopedToEnvironment(t *testing.T) {
 	e.must(e.pool.QueryRow(ctx, `SELECT in_reply_to_message_id::text FROM inbound_messages WHERE subject='Same-env reply'`).Scan(&linked))
 	if linked == nil || *linked != msgA {
 		t.Fatalf("same-env inbound message failed to link to %s (got %v)", msgA, linked)
+	}
+
+	// A 36-character value that is not a UUID must not abort storage.
+	spBad := secure.NewUUID()
+	e.must(e.svc.Spool(ctx, spBad, service.KindInbound, "external@example.org", []string{"inboxa@" + inDomain}, 128))
+	n, err = e.svc.StoreInbound(ctx, service.SpoolItem{
+		ID: spBad, Kind: service.KindInbound, From: "external@example.org", To: []string{"inboxa@" + inDomain}, Size: 128,
+	}, &service.ParsedInbound{
+		HeaderFrom: "external@example.org",
+		Subject:    "Bad reply id",
+		Text:       "hello",
+		Headers:    map[string][]string{"X-DM-Message-ID": {strings.Repeat("-", 36)}, "In-Reply-To": {"<missing@example.org>"}},
+	})
+	e.must(err)
+	if n != 1 {
+		t.Fatalf("invalid reply id aborted storage: %d", n)
 	}
 }
 

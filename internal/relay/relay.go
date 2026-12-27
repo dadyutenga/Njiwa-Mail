@@ -23,6 +23,7 @@ import (
 	"net/mail"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/emersion/go-sasl"
@@ -80,6 +81,9 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	if s.TLS == nil && !s.Insecure {
 		return errors.New("relay: a TLS certificate is required (RELAY_TLS_CERT, RELAY_TLS_KEY)")
 	}
+	// Limit connections before wrapping TLS. go-smtp treats a session as
+	// encrypted only when the accepted connection is a *tls.Conn.
+	l = limitListener{Listener: l, sem: make(chan struct{}, 64)}
 	if s.Implicit {
 		l = tls.NewListener(l, s.TLS)
 	}
@@ -95,6 +99,39 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	if errors.Is(err, smtp.ErrServerClosed) || ctx.Err() != nil {
 		return nil
 	}
+	return err
+}
+
+type limitListener struct {
+	net.Listener
+	sem chan struct{}
+}
+
+func (l limitListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case l.sem <- struct{}{}:
+			return &limitConn{Conn: c, release: func() { <-l.sem }}, nil
+		default:
+			slog.Warn("relay connection refused: too many sessions", "remote", c.RemoteAddr().String())
+			c.Close()
+		}
+	}
+}
+
+type limitConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *limitConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.release)
 	return err
 }
 
