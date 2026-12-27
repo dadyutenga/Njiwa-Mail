@@ -58,6 +58,19 @@ func TestAttachmentStoreSettings(t *testing.T) {
 	}
 }
 
+func TestLeaseMustExceedSendWindow(t *testing.T) {
+	baseEnv(t)
+	t.Setenv("SMTP_TIMEOUT", "40s")
+	t.Setenv("LEASE_DURATION", "42s")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "LEASE_DURATION") {
+		t.Fatalf("short lease accepted: %v", err)
+	}
+	t.Setenv("LEASE_DURATION", "90s")
+	if _, err := Load(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTrustedProxiesSetting(t *testing.T) {
 	baseEnv(t)
 	t.Setenv("TRUSTED_PROXIES", "10.0.0.0/8, 127.0.0.1")

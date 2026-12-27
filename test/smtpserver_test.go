@@ -162,7 +162,10 @@ func (f *fakeSMTP) serve(c net.Conn) {
 			f.mu.Lock()
 			f.data = sb.String()
 			f.mu.Unlock()
-			if f.sc.dropAfterData {
+			f.mu.Lock()
+			drop := f.sc.dropAfterData
+			f.mu.Unlock()
+			if drop {
 				return
 			}
 			if f.sc.final != "" {

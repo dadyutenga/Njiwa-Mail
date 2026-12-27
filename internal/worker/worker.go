@@ -160,6 +160,10 @@ func (w *Worker) setDefaults() {
 	if w.SendTimeout <= 0 {
 		w.SendTimeout = 45 * time.Second
 	}
+	// A claimed message must finish (or be recorded unknown) inside its lease.
+	if w.Lease <= w.SendTimeout {
+		w.Lease = w.SendTimeout + 15*time.Second
+	}
 	if len(w.Backoff) == 0 {
 		w.Backoff = []time.Duration{15 * time.Second, 45 * time.Second, 120 * time.Second}
 	}
@@ -186,12 +190,19 @@ func (w *Worker) Run(ctx context.Context) {
 	slog.Info("worker started", "id", w.ID, "live_enabled", w.Transport != nil || w.SMTP != nil)
 	lastRet := time.Time{}
 	lastBeat := time.Time{}
+	lastHouse := time.Time{}
+	sem := make(chan struct{}, w.Concurrency)
+	var wg sync.WaitGroup
 	for ctx.Err() == nil {
 		if time.Since(lastBeat) > 5*time.Second {
 			if err := w.Svc.Heartbeat(ctx, w.ID); err != nil {
 				slog.Error("heartbeat failed", "err", err)
 			}
 			lastBeat = time.Now()
+		}
+		if time.Since(lastHouse) > 5*time.Second {
+			w.housekeep(ctx)
+			lastHouse = time.Now()
 		}
 		if w.RetentionInterval > 0 && time.Since(lastRet) > w.RetentionInterval {
 			if r, err := w.Svc.RunRetention(ctx); err != nil {
@@ -201,7 +212,18 @@ func (w *Worker) Run(ctx context.Context) {
 			}
 			lastRet = time.Now()
 		}
-		n, err := w.RunOnce(ctx)
+		free := w.Concurrency - len(sem)
+		if free <= 0 {
+			select {
+			case <-ctx.Done():
+			case <-time.After(w.Poll):
+			}
+			continue
+		}
+		if free > w.Batch {
+			free = w.Batch
+		}
+		n, err := w.claimAndStart(ctx, free, sem, &wg)
 		if err != nil {
 			slog.Error("worker cycle failed", "err", err)
 		}
@@ -212,7 +234,51 @@ func (w *Worker) Run(ctx context.Context) {
 			}
 		}
 	}
+	wg.Wait()
 	slog.Info("worker stopped", "id", w.ID)
+}
+
+func (w *Worker) housekeep(ctx context.Context) {
+	if n, err := w.Svc.ReapLeases(ctx); err != nil {
+		slog.Error("lease recovery failed", "err", err)
+	} else if n > 0 {
+		slog.Warn("leases expired; outcomes unknown", "count", n)
+	}
+	if _, err := w.Svc.ExpireDue(ctx); err != nil {
+		slog.Error("expiry sweep failed", "err", err)
+	}
+	if _, err := w.Svc.PromoteScheduled(ctx); err != nil {
+		slog.Error("scheduled promotion failed", "err", err)
+	}
+}
+
+func (w *Worker) modes(ctx context.Context) []string {
+	modes := []string{"sandbox"}
+	if (w.Transport != nil || w.SMTP != nil) && !w.LivePaused() && w.liveReady(ctx) {
+		modes = append(modes, "live")
+	}
+	return modes
+}
+
+func (w *Worker) claimAndStart(ctx context.Context, limit int, sem chan struct{}, wg *sync.WaitGroup) (int, error) {
+	claimed, err := w.Svc.Claim(ctx, limit, w.Lease, w.modes(ctx))
+	if err != nil {
+		return 0, err
+	}
+	for _, c := range claimed {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(c service.Claimed) {
+			defer func() { <-sem; wg.Done() }()
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("panic while processing; lease will expire to unknown", "id", c.ID, "panic", fmt.Sprint(r))
+				}
+			}()
+			w.process(ctx, c)
+		}(c)
+	}
+	return len(claimed), nil
 }
 
 // RunOnce performs one reap/expire/claim/process cycle synchronously.
@@ -229,11 +295,7 @@ func (w *Worker) RunOnce(ctx context.Context) (int, error) {
 	if _, err := w.Svc.PromoteScheduled(ctx); err != nil {
 		return 0, err
 	}
-	modes := []string{"sandbox"}
-	if (w.Transport != nil || w.SMTP != nil) && !w.LivePaused() && w.liveReady(ctx) {
-		modes = append(modes, "live")
-	}
-	claimed, err := w.Svc.Claim(ctx, w.Batch, w.Lease, modes)
+	claimed, err := w.Svc.Claim(ctx, w.Batch, w.Lease, w.modes(ctx))
 	if err != nil {
 		return 0, err
 	}
@@ -269,6 +331,13 @@ func (w *Worker) lost(c service.Claimed, err error) {
 }
 
 func (w *Worker) process(ctx context.Context, c service.Claimed) {
+	if ok, err := w.Svc.ExtendLease(ctx, c, w.Lease); err != nil {
+		w.lost(c, err)
+		return
+	} else if !ok {
+		w.lost(c, nil)
+		return
+	}
 	fail := func(reason string) {
 		if ok, err := w.Svc.MarkFailed(ctx, c, reason); !ok {
 			w.lost(c, err)

@@ -11,7 +11,9 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +33,18 @@ var ErrNoRows = sql.ErrNoRows
 // DB is a GORM session against PostgreSQL.
 type DB struct {
 	G *gorm.DB
+}
+
+func poolSize(name string, def int) int {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return def
+	}
+	return n
 }
 
 // Open validates url, opens a GORM PostgreSQL session, and pings it.
@@ -53,8 +67,8 @@ func Open(ctx context.Context, url string) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	sqlDB.SetMaxOpenConns(20)
-	sqlDB.SetMaxIdleConns(10)
+	sqlDB.SetMaxOpenConns(poolSize("DATABASE_MAX_OPEN", 20))
+	sqlDB.SetMaxIdleConns(poolSize("DATABASE_MAX_IDLE", 10))
 	sqlDB.SetConnMaxLifetime(30 * time.Minute)
 	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
 	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)

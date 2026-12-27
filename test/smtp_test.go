@@ -1,6 +1,7 @@
 package test
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"net"
@@ -103,6 +104,63 @@ func TestSMTPCheck(t *testing.T) {
 	}
 }
 
+func TestSMTPPoolReusesAuthenticatedConnection(t *testing.T) {
+	srv, pool, port := startSMTP(t, scenario{})
+	c := smtpClient(port, pool)
+	defer c.Close()
+	if r := c.Send(context.Background(), env1()); r.Outcome != mailer.Accepted {
+		t.Fatalf("first send: %+v", r)
+	}
+	if r := c.Send(context.Background(), env1()); r.Outcome != mailer.Accepted {
+		t.Fatalf("second send: %+v", r)
+	}
+	srv.mu.Lock()
+	auths, resets, mails := 0, 0, 0
+	for _, cmd := range srv.cmds {
+		switch {
+		case strings.HasPrefix(cmd, "AUTH"):
+			auths++
+		case cmd == "RSET":
+			resets++
+		case strings.HasPrefix(cmd, "MAIL"):
+			mails++
+		}
+	}
+	srv.mu.Unlock()
+	if auths != 1 || mails != 2 {
+		t.Fatalf("pooled send reopened the session: auth=%d mail=%d cmds=%v", auths, mails, srv.cmds)
+	}
+	if resets < 1 {
+		t.Fatalf("pooled connection was not reset between messages: %v", srv.cmds)
+	}
+}
+
+func TestSMTPPoolDropsUnknownOutcome(t *testing.T) {
+	srv, pool, port := startSMTP(t, scenario{dropAfterData: true})
+	c := smtpClient(port, pool)
+	defer c.Close()
+	if r := c.Send(context.Background(), env1()); r.Outcome != mailer.Unknown {
+		t.Fatalf("want unknown, got %+v", r)
+	}
+	srv.mu.Lock()
+	srv.sc.dropAfterData = false
+	srv.mu.Unlock()
+	if r := c.Send(context.Background(), env1()); r.Outcome != mailer.Accepted {
+		t.Fatalf("fresh connection after unknown: %+v", r)
+	}
+	srv.mu.Lock()
+	auths := 0
+	for _, cmd := range srv.cmds {
+		if strings.HasPrefix(cmd, "AUTH") {
+			auths++
+		}
+	}
+	srv.mu.Unlock()
+	if auths < 2 {
+		t.Fatalf("unknown outcome reused a broken session: auth=%d cmds=%v", auths, srv.cmds)
+	}
+}
+
 func TestCustomHeaderAndFailover(t *testing.T) {
 	raw, err := mailer.Build(mailer.Message{FromEmail: liveFrom, To: testRcpt, Subject: "s", Text: "t", HTML: "<p>t</p>", MessageID: "a@b.c", Date: time.Now(), Extra: map[string]string{"X-App": "billing"}})
 	if err != nil || !strings.Contains(string(raw), "X-App: billing") {
@@ -145,6 +203,15 @@ func TestMIMEBuildSafe(t *testing.T) {
 	}
 	if strings.Contains(string(textOnly), "text/html") || !strings.Contains(string(textOnly), "Messages: 4") {
 		t.Fatal("text-only mail included an empty html part")
+	}
+	payload := bytes.Repeat([]byte("abcd"), 40)
+	withAtt, err := mailer.Build(mailer.Message{FromEmail: liveFrom, To: testRcpt, Subject: "s", Text: "t", MessageID: "id3@notify.example.com", Date: time.Now(),
+		Attachments: []mailer.Attachment{{Filename: "note.txt", ContentType: "text/plain", Data: payload}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(withAtt), "Content-Transfer-Encoding: base64") {
+		t.Fatal("attachment was not base64 encoded")
 	}
 }
 

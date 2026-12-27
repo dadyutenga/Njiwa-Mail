@@ -65,6 +65,9 @@ func (t *StoredTransport) load(ctx context.Context) (*mailer.SMTP, service.Trans
 		if t.RootCAs != nil {
 			a.Cfg.RootCAs = t.RootCAs
 		}
+		if t.smtp != nil {
+			t.smtp.Close()
+		}
 		t.smtp, t.updated, t.pin = mailer.NewSMTP(a.Cfg), a.Updated, a.Pin()
 	}
 	t.mode = transport.Mode(a.Mode)

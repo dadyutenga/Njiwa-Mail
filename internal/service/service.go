@@ -25,6 +25,7 @@ import (
 	"github.com/njiwa-tz/mail/internal/dnsprovider"
 	"github.com/njiwa-tz/mail/internal/provider"
 	"github.com/njiwa-tz/mail/internal/secure"
+	"github.com/njiwa-tz/mail/internal/tmpl"
 )
 
 type Options struct {
@@ -144,6 +145,14 @@ type Service struct {
 	verifyOnce sync.Once
 	verifier   *verify.Verifier
 	verifyErr  error
+
+	tplMu    sync.Mutex
+	tplCache map[string]cachedContent
+}
+
+type cachedContent struct {
+	schema tmpl.Schema
+	c      tmpl.Content
 }
 
 func New(pool *db.DB, box *secure.Box, o Options) *Service {

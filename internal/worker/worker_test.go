@@ -27,6 +27,14 @@ func TestSubmitUsesTransportContract(t *testing.T) {
 	}
 }
 
+func TestLeaseCoversSendTimeout(t *testing.T) {
+	w := &Worker{Lease: 10 * time.Second, SendTimeout: 45 * time.Second}
+	w.defaults()
+	if w.Lease <= w.SendTimeout {
+		t.Fatalf("lease %s must exceed send timeout %s", w.Lease, w.SendTimeout)
+	}
+}
+
 func TestBreakerUsesTransportOutcome(t *testing.T) {
 	w := &Worker{BreakerThreshold: 1, BreakerBase: time.Minute, BreakerMax: time.Minute}
 	w.breaker(transport.Receipt{Outcome: transport.Temporary, SafeReason: "smtp_connect_failed"})
