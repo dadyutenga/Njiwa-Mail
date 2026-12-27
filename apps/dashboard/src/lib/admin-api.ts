@@ -102,7 +102,7 @@ export const admin = {
       method: "POST",
       body: JSON.stringify({ token, password }),
     }),
-  get: <T>(path: string) => adminRequest<T>(path),
+  get: <T>(path: string, options: RequestInit = {}) => adminRequest<T>(path, options),
   send: <T>(path: string, method: "POST" | "PATCH" | "PUT" | "DELETE", data?: unknown) =>
     adminRequest<T>(path, { method, body: data === undefined ? undefined : JSON.stringify(data) }),
 };

@@ -472,7 +472,9 @@ export function DomainDetail() {
   // Re-check automatically every minute while records are pending and the page is open.
   useEffect(() => {
     if (!pending) return;
-    const t = setInterval(() => void check(true), 60_000);
+    const t = setInterval(() => {
+      if (document.visibilityState === "visible") void check(true);
+    }, 60_000);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pending, id]);

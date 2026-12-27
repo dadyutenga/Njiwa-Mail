@@ -1,6 +1,6 @@
 import { lazy, Suspense, type ComponentType, type ReactNode } from "react";
 import { createBrowserRouter, Link, Navigate, type RouteObject } from "react-router-dom";
-import Welcome from "@/features/welcome/Welcome";
+const Welcome = lazy(() => import("@/features/welcome/Welcome"));
 import { ProtectedRoute } from "@/features/auth/auth";
 import AuthPage from "@/pages/Auth";
 import { Contact, ForVisitors } from "@/pages/Visitor";
@@ -244,7 +244,7 @@ const legacy = [
 
 const routes: RouteObject[] = [
   { path: "/setup", element: <Setup /> },
-  { path: "/", element: <Welcome /> },
+  { path: "/", element: page(<Welcome />) },
   {
     path: "/app",
     errorElement: <ErrorBoundary />,

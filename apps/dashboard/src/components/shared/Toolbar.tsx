@@ -38,7 +38,8 @@ export function NotificationBell() {
   const client = useQueryClient();
   const q = useQuery({
     queryKey: ["notifications"],
-    queryFn: () => admin.get<{ items: Notice[]; unread: number }>("/notifications"),
+    queryFn: ({ signal }) =>
+      admin.get<{ items: Notice[]; unread: number }>("/notifications", { signal }),
     refetchInterval: 60_000,
   });
   const mark = async (n: Notice, action: "read" | "dismiss") => {

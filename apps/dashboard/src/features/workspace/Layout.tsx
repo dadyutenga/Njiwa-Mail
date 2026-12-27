@@ -1,6 +1,8 @@
 import {
   createContext,
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -67,8 +69,12 @@ import {
 } from "./context";
 import { detailLabels, findNav, navGroups } from "./nav";
 import { Empty, ErrorState, errorMessage, Field, inputClass, run } from "./ui";
-import { ComposePanel, type ComposePrefill } from "./pages/Compose";
-import { AgentWidget } from "./AgentWidget";
+import { type ComposePrefill } from "./pages/Compose";
+
+const ComposePanel = lazy(() =>
+  import("./pages/Compose").then((m) => ({ default: m.ComposePanel })),
+);
+const AgentWidget = lazy(() => import("./AgentWidget").then((m) => ({ default: m.AgentWidget })));
 
 // ---------------------------------------------------------------- compose context
 
@@ -364,7 +370,7 @@ const Sidebar = memo(function Sidebar({
   });
   const unread = useQuery({
     queryKey: key("unread"),
-    queryFn: () => api.get<{ total: number }>("/inbox/unread"),
+    queryFn: ({ signal }) => api.get<{ total: number }>("/inbox/unread", { signal }),
     refetchInterval: 30_000,
   });
   const checklist = useQuery({
@@ -989,13 +995,17 @@ function Shell() {
             </main>
           </div>
         </div>
-        <ComposePanel
-          key={compose.nonce}
-          open={compose.open}
-          prefill={compose.prefill}
-          onOpenChange={(open) => setCompose((c) => ({ ...c, open }))}
-        />
-        <AgentWidget />
+        <Suspense fallback={null}>
+          {compose.open && (
+            <ComposePanel
+              key={compose.nonce}
+              open={compose.open}
+              prefill={compose.prefill}
+              onOpenChange={(open) => setCompose((c) => ({ ...c, open }))}
+            />
+          )}
+          <AgentWidget />
+        </Suspense>
       </div>
     </ComposeContext.Provider>
   );

@@ -70,7 +70,8 @@ export function scopedApi(project: string, env: Env) {
   const base = `/w/${encodeURIComponent(project)}/${env}`;
   return {
     base,
-    get: <T,>(path: string) => admin.get<T>(base + path),
+    get: <T,>(path: string, options?: RequestInit) =>
+      options ? admin.get<T>(base + path, options) : admin.get<T>(base + path),
     send: <T,>(path: string, method: "POST" | "PATCH" | "PUT" | "DELETE", data?: unknown) =>
       admin.send<T>(base + path, method, data),
     /** POST with an Idempotency-Key header (compose: a double click cannot send twice). */
