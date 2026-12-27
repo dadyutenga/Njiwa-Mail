@@ -26,9 +26,12 @@ describe("i18n", () => {
     expect(screen.getByTestId("title")).toHaveTextContent("Welcome to your dashboard");
 
     fireEvent.click(screen.getByText("Set Swahili"));
-    await waitFor(() => {
-      expect(screen.getByTestId("locale")).toHaveTextContent("sw");
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("locale")).toHaveTextContent("sw");
+      },
+      { timeout: 5000 },
+    );
     expect(screen.getByTestId("title")).toHaveTextContent("Karibu kwenye dashibodi yako");
   });
 

@@ -11,6 +11,7 @@ import (
 	"net/textproto"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -60,6 +61,16 @@ type SMTPConfig struct {
 	Implicit bool
 	HeloName string
 	Timeout  time.Duration
+	// ConnectTimeout bounds dial, greeting, TLS and AUTH. Zero means Timeout,
+	// capped at 10s when Timeout is longer, so a hung primary fails over
+	// without waiting out the full submission timeout.
+	ConnectTimeout time.Duration
+	// PoolSize is the maximum idle authenticated connections kept for reuse.
+	// Zero uses 8. Negative disables pooling.
+	PoolSize int
+	// IdleTimeout discards a pooled connection that has sat unused this long.
+	// Zero uses 30s.
+	IdleTimeout time.Duration
 	// RootCAs lets tests trust a private CA. Verification is always on; there
 	// is deliberately no option to skip it.
 	RootCAs *x509.CertPool
@@ -71,19 +82,59 @@ type SMTPConfig struct {
 	ClientCert *tls.Certificate
 }
 
+type idleSMTP struct {
+	cl   *smtp.Client
+	conn net.Conn
+	exp  time.Time
+}
+
 type SMTP struct {
 	cfg  SMTPConfig
 	next *SMTP
+
+	poolMu sync.Mutex
+	idle   []idleSMTP
+	closed bool
 }
 
 func NewSMTP(cfg SMTPConfig) *SMTP {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 40 * time.Second
 	}
+	if cfg.ConnectTimeout <= 0 {
+		cfg.ConnectTimeout = 10 * time.Second
+		if cfg.Timeout < cfg.ConnectTimeout {
+			cfg.ConnectTimeout = cfg.Timeout
+		}
+	}
 	if cfg.HeloName == "" {
 		cfg.HeloName = "localhost"
 	}
+	if cfg.PoolSize == 0 {
+		cfg.PoolSize = 8
+	}
+	if cfg.IdleTimeout <= 0 {
+		cfg.IdleTimeout = 30 * time.Second
+	}
 	return &SMTP{cfg: cfg}
+}
+
+// Close discards pooled connections. Safe to call more than once.
+func (s *SMTP) Close() {
+	if s == nil {
+		return
+	}
+	s.poolMu.Lock()
+	s.closed = true
+	idle := s.idle
+	s.idle = nil
+	s.poolMu.Unlock()
+	for _, c := range idle {
+		c.cl.Close()
+	}
+	if s.next != nil {
+		s.next.Close()
+	}
 }
 
 func (s *SMTP) tlsConfig() *tls.Config {
@@ -143,7 +194,7 @@ func classifyPre(err error, stage string) (res Result) {
 }
 
 func (s *SMTP) dial(ctx context.Context) (*smtp.Client, net.Conn, *Result) {
-	d := net.Dialer{Timeout: 10 * time.Second, Control: refuseForbidden}
+	d := net.Dialer{Timeout: s.cfg.ConnectTimeout, Control: refuseForbidden}
 	addr := net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.Port))
 	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -153,7 +204,7 @@ func (s *SMTP) dial(ctx context.Context) (*smtp.Client, net.Conn, *Result) {
 		r := classifyPre(err, "connect")
 		return nil, nil, &r
 	}
-	dl := time.Now().Add(s.cfg.Timeout)
+	dl := time.Now().Add(s.cfg.ConnectTimeout)
 	if cd, ok := ctx.Deadline(); ok && cd.Before(dl) {
 		dl = cd
 	}
@@ -223,14 +274,86 @@ func (s *SMTP) Send(ctx context.Context, e Envelope) Result {
 // is tried there. A message that may already have been accepted is not.
 func (s *SMTP) SetFailover(next *SMTP) { s.next = next }
 
+func (s *SMTP) deadline(ctx context.Context, conn net.Conn, d time.Duration) {
+	dl := time.Now().Add(d)
+	if cd, ok := ctx.Deadline(); ok && cd.Before(dl) {
+		dl = cd
+	}
+	conn.SetDeadline(dl)
+}
+
+func (s *SMTP) takeIdle() (idleSMTP, bool) {
+	if s.cfg.PoolSize < 0 {
+		return idleSMTP{}, false
+	}
+	s.poolMu.Lock()
+	defer s.poolMu.Unlock()
+	if s.closed {
+		return idleSMTP{}, false
+	}
+	now := time.Now()
+	for len(s.idle) > 0 {
+		n := len(s.idle) - 1
+		c := s.idle[n]
+		s.idle = s.idle[:n]
+		if now.Before(c.exp) {
+			return c, true
+		}
+		c.cl.Close()
+	}
+	return idleSMTP{}, false
+}
+
+func (s *SMTP) release(cl *smtp.Client, conn net.Conn, reuse bool) {
+	if cl == nil {
+		return
+	}
+	if !reuse || s.cfg.PoolSize < 0 {
+		cl.Close()
+		return
+	}
+	if err := cl.Reset(); err != nil {
+		cl.Close()
+		return
+	}
+	s.poolMu.Lock()
+	defer s.poolMu.Unlock()
+	if s.closed || len(s.idle) >= s.cfg.PoolSize {
+		cl.Close()
+		return
+	}
+	s.idle = append(s.idle, idleSMTP{cl: cl, conn: conn, exp: time.Now().Add(s.cfg.IdleTimeout)})
+}
+
+func (s *SMTP) acquire(ctx context.Context) (*smtp.Client, net.Conn, *Result) {
+	if c, ok := s.takeIdle(); ok {
+		// A silent idle socket must fail quickly so a fresh dial still has
+		// most of the send window.
+		probe := 2 * time.Second
+		if s.cfg.ConnectTimeout > 0 && s.cfg.ConnectTimeout < probe {
+			probe = s.cfg.ConnectTimeout
+		}
+		s.deadline(ctx, c.conn, probe)
+		if err := c.cl.Noop(); err != nil {
+			c.cl.Close()
+		} else {
+			return c.cl, c.conn, nil
+		}
+	}
+	return s.dial(ctx)
+}
+
 func (s *SMTP) submit(ctx context.Context, e Envelope) Result {
-	cl, _, r := s.dial(ctx)
+	cl, conn, r := s.acquire(ctx)
 	if r != nil {
 		return *r
 	}
-	defer cl.Close()
+	reuse := false
+	defer func() { s.release(cl, conn, reuse) }()
+	s.deadline(ctx, conn, s.cfg.Timeout)
 
 	if err := cl.Mail(e.From); err != nil {
+		reuse = smtpReply(err)
 		return classifyPre(err, "mail")
 	}
 	rcpts := e.Recipients
@@ -239,6 +362,7 @@ func (s *SMTP) submit(ctx context.Context, e Envelope) Result {
 	}
 	for _, rcpt := range rcpts {
 		if err := cl.Rcpt(rcpt); err != nil {
+			reuse = smtpReply(err)
 			return classifyPre(err, "rcpt")
 		}
 	}
@@ -247,12 +371,14 @@ func (s *SMTP) submit(ctx context.Context, e Envelope) Result {
 	t := cl.Text
 	id, err := t.Cmd("DATA")
 	if err != nil {
+		reuse = smtpReply(err)
 		return classifyPre(err, "data")
 	}
 	t.StartResponse(id)
 	_, _, err = t.ReadResponse(354)
 	t.EndResponse(id)
 	if err != nil {
+		reuse = smtpReply(err)
 		return classifyPre(err, "data")
 	}
 
@@ -274,6 +400,7 @@ func (s *SMTP) submit(ctx context.Context, e Envelope) Result {
 	if err != nil {
 		var te *textproto.Error
 		if errors.As(err, &te) {
+			reuse = true // the server answered; the session is still usable after RSET
 			switch {
 			case te.Code >= 400 && te.Code < 500:
 				return Result{Outcome: TempFailure, Reason: "smtp_" + strconv.Itoa(te.Code), Rejection: classifyRejection(te, "data")}
@@ -287,6 +414,11 @@ func (s *SMTP) submit(ctx context.Context, e Envelope) Result {
 	if len(reply) > 200 {
 		reply = reply[:200]
 	}
-	cl.Quit() // best effort; acceptance already acknowledged
+	reuse = true
 	return Result{Outcome: Accepted, Reason: "smtp_" + strconv.Itoa(code), Reply: reply}
+}
+
+func smtpReply(err error) bool {
+	var te *textproto.Error
+	return errors.As(err, &te)
 }

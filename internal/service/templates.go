@@ -13,6 +13,8 @@ import (
 	"github.com/njiwa-tz/mail/internal/tmpl"
 )
 
+const templateCacheMax = 256
+
 // Templates live in the database. A version is a draft until published, and
 // immutable afterwards (also enforced by triggers). Messages pin the version
 // id at accept time, so later edits never change mail already queued.
@@ -179,6 +181,14 @@ ORDER BY (t.project_id IS NULL), v.version DESC LIMIT 1`, projectID, slug, versi
 // loadContent returns the schema and the content for locale, falling back to
 // English when that locale was not written for the version.
 func (s *Service) loadContent(ctx context.Context, versionID, locale string) (tmpl.Schema, tmpl.Content, error) {
+	key := versionID + "\x00" + locale
+	s.tplMu.Lock()
+	if hit, ok := s.tplCache[key]; ok {
+		s.tplMu.Unlock()
+		return hit.schema, hit.c, nil
+	}
+	s.tplMu.Unlock()
+
 	var schema tmpl.Schema
 	var c tmpl.Content
 	var sj []byte
@@ -192,7 +202,19 @@ WHERE v.id = $1 AND c.locale IN ($2, 'en') ORDER BY (c.locale = 'en') LIMIT 1`, 
 		return nil, c, err
 	}
 	c.HTML = tmpl.InjectStyle(c.HTML, css)
-	return schema, c, json.Unmarshal(sj, &schema)
+	if err := json.Unmarshal(sj, &schema); err != nil {
+		return nil, c, err
+	}
+	s.tplMu.Lock()
+	if s.tplCache == nil {
+		s.tplCache = map[string]cachedContent{}
+	}
+	if len(s.tplCache) >= templateCacheMax {
+		s.tplCache = map[string]cachedContent{}
+	}
+	s.tplCache[key] = cachedContent{schema: schema, c: c}
+	s.tplMu.Unlock()
+	return schema, c, nil
 }
 
 // RenderPayload renders a queued message from its pinned template version.

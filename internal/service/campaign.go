@@ -627,9 +627,14 @@ func (s *Service) PumpCampaigns(ctx context.Context) (int, error) {
 	if _, err := s.Pool.Exec(ctx, `UPDATE campaigns SET state='sending', started_at=now() WHERE state='scheduled' AND send_at <= now()`); err != nil {
 		return 0, err
 	}
-	rows, err := s.Pool.Query(ctx, `SELECT c.id::text, p.name, e.mode, c.rate_per_minute, p.bulk_max_per_day,
-  (SELECT count(*) FROM messages m WHERE m.environment_id=c.environment_id AND m.source='bulk' AND m.created_at > now() - interval '24 hours')
-FROM campaigns c JOIN projects p ON p.id=c.project_id JOIN environments e ON e.id=c.environment_id WHERE c.state='sending'`)
+	rows, err := s.Pool.Query(ctx, `SELECT c.id::text, p.name, e.mode, c.rate_per_minute, p.bulk_max_per_day, COALESCE(sent.n, 0)
+FROM campaigns c JOIN projects p ON p.id=c.project_id JOIN environments e ON e.id=c.environment_id
+LEFT JOIN (
+  SELECT environment_id, count(*)::int AS n FROM messages
+  WHERE source='bulk' AND created_at > now() - interval '24 hours'
+  GROUP BY environment_id
+) sent ON sent.environment_id = c.environment_id
+WHERE c.state='sending'`)
 	if err != nil {
 		return 0, err
 	}

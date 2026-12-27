@@ -223,6 +223,54 @@ func TestWorkerInterruptionBeforeClaim(t *testing.T) {
 	}
 }
 
+func TestReleaseUnsentClaimReturnsMessageToQueue(t *testing.T) {
+	e := setup(t)
+	k := e.provision("sacas")
+	r := e.post(k.live, idem("w-release"), resetBody(testRcpt))
+	id := str(r.JSON, "id")
+	claimed, err := e.svc.Claim(context.Background(), 5, 30*time.Second, []string{"live"})
+	e.must(err)
+	if len(claimed) != 1 || e.state(id) != "submitting" {
+		t.Fatal("claim failed")
+	}
+	ok, err := e.svc.ReleaseUnsentClaim(context.Background(), claimed[0])
+	e.must(err)
+	if !ok || e.state(id) != "queued" {
+		t.Fatalf("release: ok=%v state=%s", ok, e.state(id))
+	}
+	e.runWorker()
+	if e.state(id) != "submitted" || e.tr.Calls() != 1 {
+		t.Fatalf("state=%s calls=%d", e.state(id), e.tr.Calls())
+	}
+}
+
+func TestReleaseUnsentClaimHonorsCancelledCampaign(t *testing.T) {
+	e := setup(t)
+	k := e.provision("sacas")
+	r := e.post(k.live, idem("w-release-cancel"), resetBody(testRcpt))
+	id := str(r.JSON, "id")
+	var campaignID string
+	e.must(e.pool.QueryRow(context.Background(), `INSERT INTO campaigns(project_id, environment_id, name, sender_email, state)
+SELECT p.id, env.id, 'cancel-release', $1, 'cancelled' FROM projects p JOIN environments env ON env.project_id=p.id
+WHERE p.name='sacas' AND env.mode='live' RETURNING id::text`, liveFrom).Scan(&campaignID))
+	_, err := e.pool.Exec(context.Background(), `UPDATE messages SET campaign_id=$2 WHERE id=$1`, id, campaignID)
+	e.must(err)
+	claimed, err := e.svc.Claim(context.Background(), 5, 30*time.Second, []string{"live"})
+	e.must(err)
+	if len(claimed) != 1 || e.state(id) != "submitting" {
+		t.Fatal("claim failed")
+	}
+	ok, err := e.svc.ReleaseUnsentClaim(context.Background(), claimed[0])
+	e.must(err)
+	if !ok || e.state(id) != "cancelled" {
+		t.Fatalf("release after cancel: ok=%v state=%s", ok, e.state(id))
+	}
+	e.runWorker()
+	if e.tr.Calls() != 0 || e.state(id) != "cancelled" {
+		t.Fatalf("cancelled campaign mail was sent: state=%s calls=%d", e.state(id), e.tr.Calls())
+	}
+}
+
 func TestWorkerInterruptionDuringSMTPBecomesUnknown(t *testing.T) {
 	e := setup(t)
 	k := e.provision("sacas")

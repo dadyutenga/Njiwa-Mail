@@ -55,6 +55,9 @@ func (t *StoredTransport) load(ctx context.Context) (*mailer.SMTP, service.Trans
 	}
 	t.seenPin, t.seenUpdated = a.Pin(), a.Updated
 	if !a.OK {
+		if t.smtp != nil {
+			t.smtp.Close()
+		}
 		t.smtp, t.pin = nil, service.TransportPin{}
 		return nil, t.pin
 	}
@@ -64,6 +67,9 @@ func (t *StoredTransport) load(ctx context.Context) (*mailer.SMTP, service.Trans
 		// overwriting it with nil sent every managed message to the system roots, where that CA is not trusted.
 		if t.RootCAs != nil {
 			a.Cfg.RootCAs = t.RootCAs
+		}
+		if t.smtp != nil {
+			t.smtp.Close()
 		}
 		t.smtp, t.updated, t.pin = mailer.NewSMTP(a.Cfg), a.Updated, a.Pin()
 	}

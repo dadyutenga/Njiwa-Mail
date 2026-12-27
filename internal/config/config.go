@@ -363,8 +363,8 @@ func Load() (*Config, error) {
 	if c.LeaseDuration, err = durVar("LEASE_DURATION", 90*time.Second); err != nil {
 		return nil, err
 	}
-	if c.LeaseDuration <= c.SMTP.Timeout {
-		return nil, fmt.Errorf("LEASE_DURATION must exceed SMTP_TIMEOUT")
+	if c.LeaseDuration <= c.SMTP.Timeout+5*time.Second {
+		return nil, fmt.Errorf("LEASE_DURATION must exceed SMTP_TIMEOUT plus the worker send window")
 	}
 	if c.MaxAttempts, err = intVar("MAX_ATTEMPTS", 4); err != nil {
 		return nil, err

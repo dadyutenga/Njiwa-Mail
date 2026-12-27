@@ -39,7 +39,7 @@ func (s *Service) Claim(ctx context.Context, limit int, lease time.Duration, mod
 WITH c AS (
   SELECT m.id FROM messages m JOIN environments e ON e.id = m.environment_id
   WHERE m.state IN ('queued','retry_wait') AND m.next_attempt_at <= now() AND m.expires_at > now() AND e.mode = ANY($1)
-  ORDER BY (m.priority = 'high') DESC, m.next_attempt_at LIMIT $2
+  ORDER BY (m.priority = 'high') DESC, (m.source = 'bulk'), m.next_attempt_at LIMIT $2
   FOR UPDATE OF m SKIP LOCKED),
 u AS (
   UPDATE messages m SET state='submitting', attempts = m.attempts + 1, lease_token = gen_random_uuid(),
@@ -311,6 +311,50 @@ func (s *Service) ScheduleRetry(ctx context.Context, c Claimed, reason string, d
 	secs := delay.Seconds()
 	_, err := s.finish(ctx, c.ID, c.Token, finishOpts{from: submittingOnly, to: "retry_wait", event: "retry_scheduled", reason: reason, retryAfter: &secs, rejection: c.Rejection})
 	return "retry_wait", err
+}
+
+// ExtendLease refreshes a claimed message's lease when processing actually
+// starts, so a message that waited behind others in the same claim still has
+// a full send window. The lease token must still match.
+func (s *Service) ExtendLease(ctx context.Context, c Claimed, lease time.Duration) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `UPDATE messages SET lease_expires_at = now() + make_interval(secs => $3::float8), updated_at = now()
+WHERE id=$1 AND lease_token=$2::uuid AND state='submitting'`, c.ID, c.Token, lease.Seconds())
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// ReleaseUnsentClaim returns a claimed message to the queue when processing
+// never started a submission. The claim already counted an attempt, so that
+// attempt is undone. A lost lease is left alone.
+func (s *Service) ReleaseUnsentClaim(ctx context.Context, c Claimed) (bool, error) {
+	// Campaign cancellation leaves submitting rows alone. If the campaign was
+	// cancelled while this claim was held, releasing it must not make the
+	// message claimable again.
+	tag, err := s.Pool.Exec(ctx, `UPDATE messages m SET
+  state = CASE
+    WHEN EXISTS (SELECT 1 FROM campaigns c WHERE c.id = m.campaign_id AND c.state = 'cancelled') THEN 'cancelled'
+    WHEN m.attempts <= 1 THEN 'queued'
+    ELSE 'retry_wait' END,
+  attempts = CASE
+    WHEN EXISTS (SELECT 1 FROM campaigns c WHERE c.id = m.campaign_id AND c.state = 'cancelled') THEN m.attempts
+    ELSE GREATEST(m.attempts - 1, 0) END,
+  payload_enc = CASE
+    WHEN EXISTS (SELECT 1 FROM campaigns c WHERE c.id = m.campaign_id AND c.state = 'cancelled') THEN NULL
+    ELSE m.payload_enc END,
+  completed_at = CASE
+    WHEN EXISTS (SELECT 1 FROM campaigns c WHERE c.id = m.campaign_id AND c.state = 'cancelled') THEN now()
+    ELSE m.completed_at END,
+  next_attempt_at = now(),
+  lease_token = NULL,
+  lease_expires_at = NULL,
+  updated_at = now()
+WHERE m.id=$1 AND m.lease_token=$2::uuid AND m.state='submitting'`, c.ID, c.Token)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // ReapLeases moves submissions whose lease expired to unknown. A worker that

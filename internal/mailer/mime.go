@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
@@ -137,21 +138,64 @@ func Build(m Message) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		enc := base64.StdEncoding.EncodeToString(a.Data)
-		for i := 0; i < len(enc); i += 76 {
-			end := i + 76
-			if end > len(enc) {
-				end = len(enc)
-			}
-			if _, err := fmt.Fprintf(aw, "%s\r\n", enc[i:end]); err != nil {
-				return nil, err
-			}
+		if err := writeBase64Lines(aw, a.Data); err != nil {
+			return nil, err
 		}
 	}
 	if err := mw.Close(); err != nil {
 		return nil, err
 	}
 	return b.Bytes(), nil
+}
+
+// writeBase64Lines encodes data in 76-character lines without building the
+// whole encoding as one string first.
+func writeBase64Lines(w io.Writer, data []byte) error {
+	enc := base64.NewEncoder(base64.StdEncoding, &lineWrapWriter{w: w, width: 76})
+	if _, err := enc.Write(data); err != nil {
+		enc.Close()
+		return err
+	}
+	if err := enc.Close(); err != nil {
+		return err
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	_, err := w.Write([]byte("\r\n"))
+	return err
+}
+
+type lineWrapWriter struct {
+	w     io.Writer
+	width int
+	col   int
+}
+
+func (l *lineWrapWriter) Write(p []byte) (int, error) {
+	n := 0
+	for len(p) > 0 {
+		space := l.width - l.col
+		if space == 0 {
+			if _, err := l.w.Write([]byte("\r\n")); err != nil {
+				return n, err
+			}
+			l.col = 0
+			space = l.width
+		}
+		chunk := p
+		if len(chunk) > space {
+			chunk = chunk[:space]
+		}
+		wrote, err := l.w.Write(chunk)
+		n += wrote
+		l.col += wrote
+		p = p[wrote:]
+		if err != nil {
+			return n, err
+		}
+	}
+	return n, nil
 }
 
 func headerNames(h map[string]string) []string {

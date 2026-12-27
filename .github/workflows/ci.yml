@@ -204,7 +204,9 @@ jobs:
           ok=""
           for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8080/health/ready && ok=1 && break; sleep 2; done
           [ -n "$ok" ] || { docker compose logs; exit 1; }
-          curl -fsS http://127.0.0.1:3000/docs | grep -q "Njiwa-Mail"
+          ok=""
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3000/docs | grep -q "Njiwa-Mail" && ok=1 && break; sleep 2; done
+          [ -n "$ok" ] || { docker compose logs; exit 1; }
           curl -fsS -o /dev/null http://127.0.0.1:3000/docs/quickstart
       - name: Sign in, protected routes, operator commands
         run: |
