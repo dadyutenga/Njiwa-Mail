@@ -151,6 +151,7 @@ type Service struct {
 
 	setMu    sync.Mutex
 	setCache map[string]settingHit
+	setGen   uint64
 
 	chatMu    sync.Mutex
 	chatCache map[string]chatOriginHit

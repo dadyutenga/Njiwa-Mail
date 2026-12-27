@@ -881,7 +881,15 @@ func fill(body string, vars map[string]string, escape bool) string {
 			b.WriteString(body[i:])
 			return b.String()
 		}
-		name := strings.TrimSpace(rest[:j])
+		rawName := rest[:j]
+		// A stray "{{" must not swallow a later valid placeholder. Resume
+		// after this opener and keep scanning.
+		if strings.ContainsAny(rawName, "{}") {
+			b.WriteString("{{")
+			body = body[i+2:]
+			continue
+		}
+		name := strings.TrimSpace(rawName)
 		name = strings.TrimPrefix(name, ".")
 		name = strings.TrimSpace(name)
 		if v, ok := vars[name]; ok {

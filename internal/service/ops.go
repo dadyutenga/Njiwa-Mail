@@ -40,6 +40,7 @@ func (s *Service) settingInt(ctx context.Context, key string) int {
 		s.setMu.Unlock()
 		return hit.n
 	}
+	gen := s.setGen
 	s.setMu.Unlock()
 	var raw []byte
 	n := d.def
@@ -59,10 +60,12 @@ func (s *Service) settingInt(ctx context.Context, key string) int {
 		}
 	}
 	s.setMu.Lock()
-	if s.setCache == nil {
-		s.setCache = map[string]settingHit{}
+	if s.setGen == gen {
+		if s.setCache == nil {
+			s.setCache = map[string]settingHit{}
+		}
+		s.setCache[key] = settingHit{n: n, at: time.Now()}
 	}
-	s.setCache[key] = settingHit{n: n, at: time.Now()}
 	s.setMu.Unlock()
 	return n
 }
@@ -102,6 +105,7 @@ ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, k, v); 
 	}
 	s.setMu.Lock()
 	s.setCache = nil
+	s.setGen++
 	s.setMu.Unlock()
 	return nil
 }

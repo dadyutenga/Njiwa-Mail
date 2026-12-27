@@ -11,6 +11,10 @@ func TestFillPlaceholdersOnce(t *testing.T) {
 	if escaped != "<p>&lt;b&gt;x&lt;/b&gt;</p>" {
 		t.Fatalf("html fill: %q", escaped)
 	}
+	stray := fill("{{oops {{name}}", map[string]string{"name": "Amina"}, false)
+	if stray != "{{oops Amina" {
+		t.Fatalf("stray opener: %q", stray)
+	}
 }
 
 func TestPageOffsetIsCapped(t *testing.T) {
