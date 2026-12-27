@@ -189,12 +189,24 @@ ON CONFLICT (project_id, month) DO UPDATE SET messages=monthly_usage.messages+1 
 
 // checkContactLimitTx refuses a new contact over the project's limit.
 func checkContactLimitTx(ctx context.Context, tx *db.Tx, projectID string) error {
-	var limit, n int
-	if err := tx.QueryRow(ctx, `SELECT max_contacts, (SELECT count(*) FROM contacts WHERE project_id=$1) FROM projects WHERE id=$1`, projectID).Scan(&limit, &n); err != nil {
-		return unavailable("contact_limit", err)
+	limit, n, err := contactLimitTx(ctx, tx, projectID)
+	if err != nil {
+		return err
 	}
 	if limit > 0 && n >= limit {
 		return &Error{Status: 422, Code: "contact_limit_reached", Message: "this project's plan allows no more contacts"}
 	}
 	return nil
+}
+
+func contactLimitTx(ctx context.Context, tx *db.Tx, projectID string) (limit, n int, err error) {
+	// Lock the project so a concurrent create or import cannot pass the same
+	// count and push the project over max_contacts.
+	if err := tx.QueryRow(ctx, `SELECT max_contacts FROM projects WHERE id=$1 FOR UPDATE`, projectID).Scan(&limit); err != nil {
+		return 0, 0, unavailable("contact_limit", err)
+	}
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM contacts WHERE project_id=$1`, projectID).Scan(&n); err != nil {
+		return 0, 0, unavailable("contact_limit", err)
+	}
+	return limit, n, nil
 }

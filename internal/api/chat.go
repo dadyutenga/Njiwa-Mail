@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -134,13 +135,18 @@ func (s *Server) chatRoutes(app *fiber.App) {
 		if err := s.chatStreamLimit(c, id); err != nil {
 			return writeErr(c, err)
 		}
-		// Check the session before switching to a stream, so a wrong token is a plain 404.
-		first, cur, err := svc.ChatMessagesSince(reqCtx(c), id, cid, token, cursor)
+		release, err := s.holdChatStream(id, s.clientIP(c))
 		if err != nil {
 			return writeErr(c, err)
 		}
+		// Check the session before switching to a stream, so a wrong token is a plain 404.
+		first, cur, err := svc.ChatMessagesSince(reqCtx(c), id, cid, token, cursor)
+		if err != nil {
+			release()
+			return writeErr(c, err)
+		}
 		cursor = cur
-		return s.eventStream(c, func(cx context.Context) ([]sseEvent, error) {
+		return s.eventStreamDone(func(cx context.Context) ([]sseEvent, error) {
 			items := first
 			first = nil
 			if items == nil {
@@ -154,7 +160,7 @@ func (s *Server) chatRoutes(app *fiber.App) {
 				out = append(out, sseEvent{Name: "message", ID: service.ChatCursor(m), Data: m})
 			}
 			return out, nil
-		})(c)
+		}, release)(c)
 	})
 
 	// ---- workspace: widgets and the conversation inbox
@@ -333,4 +339,33 @@ func (s *Server) chatRoutes(app *fiber.App) {
 // chatStreamLimit keeps one address from holding many open streams.
 func (s *Server) chatStreamLimit(c fiber.Ctx, widgetID string) error {
 	return s.Svc.ChatStreamOpen(reqCtx(c), widgetID, s.clientIP(c))
+}
+
+const maxChatStreamsPerIP = 4
+
+// holdChatStream caps concurrent public chat streams from one address.
+// The returned release must run when the stream ends.
+func (s *Server) holdChatStream(widgetID, ip string) (func(), error) {
+	key := widgetID + ":" + ip
+	s.chatHoldMu.Lock()
+	if s.chatHolds == nil {
+		s.chatHolds = map[string]int{}
+	}
+	if s.chatHolds[key] >= maxChatStreamsPerIP {
+		s.chatHoldMu.Unlock()
+		return nil, &service.Error{Status: 429, Code: "rate_limited"}
+	}
+	s.chatHolds[key]++
+	s.chatHoldMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.chatHoldMu.Lock()
+			s.chatHolds[key]--
+			if s.chatHolds[key] <= 0 {
+				delete(s.chatHolds, key)
+			}
+			s.chatHoldMu.Unlock()
+		})
+	}, nil
 }

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/njiwa-tz/mail/internal/db"
 	"github.com/njiwa-tz/mail/internal/installation"
@@ -34,14 +35,38 @@ var settingDefaults = map[string]struct{ def, min, max int }{
 
 func (s *Service) settingInt(ctx context.Context, key string) int {
 	d := settingDefaults[key]
+	s.setMu.Lock()
+	if hit, ok := s.setCache[key]; ok && time.Since(hit.at) < 2*time.Second {
+		s.setMu.Unlock()
+		return hit.n
+	}
+	gen := s.setGen
+	s.setMu.Unlock()
 	var raw []byte
-	if err := s.Pool.QueryRow(ctx, `SELECT value FROM settings WHERE key=$1`, key).Scan(&raw); err != nil {
+	n := d.def
+	err := s.Pool.QueryRow(ctx, `SELECT value FROM settings WHERE key=$1`, key).Scan(&raw)
+	if err != nil && !errors.Is(err, db.ErrNoRows) {
+		// A failed read must not be cached. require_mfa stays enforced until
+		// the database answers again.
+		if key == "require_mfa" {
+			return 1
+		}
 		return d.def
 	}
-	var n int
-	if json.Unmarshal(raw, &n) != nil || n < d.min || n > d.max {
-		return d.def
+	if err == nil {
+		var v int
+		if json.Unmarshal(raw, &v) == nil && v >= d.min && v <= d.max {
+			n = v
+		}
 	}
+	s.setMu.Lock()
+	if s.setGen == gen {
+		if s.setCache == nil {
+			s.setCache = map[string]settingHit{}
+		}
+		s.setCache[key] = settingHit{n: n, at: time.Now()}
+	}
+	s.setMu.Unlock()
 	return n
 }
 
@@ -78,6 +103,10 @@ ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, k, v); 
 	if err := tx.Commit(ctx); err != nil {
 		return unavailable("commit", err)
 	}
+	s.setMu.Lock()
+	s.setCache = nil
+	s.setGen++
+	s.setMu.Unlock()
 	return nil
 }
 

@@ -56,6 +56,8 @@ type Server struct {
 	hostMu       sync.Mutex
 	hostFailed   string
 	hostFailedAt time.Time
+	chatHoldMu   sync.Mutex
+	chatHolds    map[string]int
 	// DiscoverHost is set only for a native host process; containers use the host agent.
 	DiscoverHost   func(context.Context) (*discover.Report, error)
 	DiscoveryNeeds discover.Needs
@@ -145,7 +147,9 @@ func (s *Server) middleware(c fiber.Ctx) error {
 		if route == "" {
 			route = c.Path()
 		}
-		slog.Info("request", "method", c.Method(), "route", route, "status", code, "ms", time.Since(start).Milliseconds())
+		if route != "/health/live" && route != "/health/ready" {
+			slog.Info("request", "method", c.Method(), "route", route, "status", code, "ms", time.Since(start).Milliseconds())
+		}
 	}()
 	err = c.Next()
 	return err
@@ -172,11 +176,11 @@ func reqCtx(c fiber.Ctx) context.Context {
 func writeJSON(c fiber.Ctx, status int, v any) error {
 	c.Set(fiber.HeaderContentType, "application/json")
 	c.Status(status)
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(v); err != nil {
+	b, err := json.Marshal(v)
+	if err != nil {
 		return err
 	}
-	return c.Send(buf.Bytes())
+	return c.Send(append(b, '\n'))
 }
 
 func writeErr(c fiber.Ctx, err error) error {
@@ -228,7 +232,7 @@ func (s *Server) postEmail(c fiber.Ctx) error {
 	if n > limit {
 		return writeErr(c, &service.Error{Status: 413, Code: "body_too_large"})
 	}
-	res, err := s.Svc.Accept(reqCtx(c), p, c.Get("Idempotency-Key"), append([]byte(nil), c.Body()...))
+	res, err := s.Svc.Accept(reqCtx(c), p, c.Get("Idempotency-Key"), c.Body())
 	if err != nil {
 		return writeErr(c, err)
 	}

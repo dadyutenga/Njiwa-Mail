@@ -450,7 +450,29 @@ func (s Schema) Sample(origins []string) map[string]string {
 	return out
 }
 
+type parsedTemplates struct {
+	st *texttemplate.Template
+	tt *texttemplate.Template
+	ht *htmltemplate.Template
+}
+
+var parsedCache sync.Map
+
 func parse(c Content) (*texttemplate.Template, *texttemplate.Template, *htmltemplate.Template, error) {
+	key := c.Subject + "\x00" + c.Text + "\x00" + c.HTML
+	if hit, ok := parsedCache.Load(key); ok {
+		p := hit.(parsedTemplates)
+		return p.st, p.tt, p.ht, nil
+	}
+	st, tt, ht, err := parseUncached(c)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	parsedCache.Store(key, parsedTemplates{st, tt, ht})
+	return st, tt, ht, nil
+}
+
+func parseUncached(c Content) (*texttemplate.Template, *texttemplate.Template, *htmltemplate.Template, error) {
 	if len(c.Subject) == 0 || len(c.Subject) > MaxSubjectBytes {
 		return nil, nil, nil, errors.New("subject must be between 1 and 300 bytes")
 	}
