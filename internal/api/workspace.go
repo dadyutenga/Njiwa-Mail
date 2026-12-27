@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -1476,11 +1477,14 @@ func (s *Server) eventStream(c fiber.Ctx, next func(context.Context) ([]sseEvent
 		c.Set(fiber.HeaderContentType, "text/event-stream")
 		c.Set("Cache-Control", "no-store")
 		c.Set("X-Accel-Buffering", "no") // nginx: pass events through at once
+		var conn net.Conn
+		if rc := c.RequestCtx(); rc != nil {
+			conn = rc.Conn()
+		}
+		deadline := time.Now().Add(max + time.Minute)
 		return c.SendStreamWriter(func(w *bufio.Writer) {
-			if rc := c.RequestCtx(); rc != nil {
-				if conn := rc.Conn(); conn != nil {
-					_ = conn.SetWriteDeadline(time.Now().Add(max + time.Minute))
-				}
+			if conn != nil {
+				_ = conn.SetWriteDeadline(deadline)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), max)
 			defer cancel()
