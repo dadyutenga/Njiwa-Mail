@@ -87,12 +87,21 @@ type limitListener struct {
 }
 
 func (l limitListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case l.sem <- struct{}{}:
+			return &limitConn{Conn: c, release: func() { <-l.sem }}, nil
+		default:
+			// Refuse immediately so a full cap cannot block Accept, including
+			// during shutdown after the listener is closed.
+			slog.Warn("inbound connection refused: too many sessions", "remote", c.RemoteAddr().String())
+			c.Close()
+		}
 	}
-	l.sem <- struct{}{}
-	return &limitConn{Conn: c, release: func() { <-l.sem }}, nil
 }
 
 type limitConn struct {
@@ -302,6 +311,14 @@ type Processor struct {
 	Batch int
 	// Resolver looks up DKIM keys for signed-mail evidence; nil = system DNS.
 	Resolver service.Resolver
+
+	dkimOnce sync.Once
+	dkimJobs chan dkimJob
+}
+
+type dkimJob struct {
+	to  []string
+	raw []byte
 }
 
 func (p *Processor) Run(ctx context.Context) {
@@ -376,7 +393,28 @@ func (p *Processor) process(ctx context.Context, it service.SpoolItem) (code str
 	}
 	// Mail from one of the project's own domains is evidence about its DKIM
 	// signing (D06). Best effort; it never affects what was stored.
-	go p.Svc.RecordInboundDKIM(context.WithoutCancel(ctx), append([]string(nil), it.To...), append([]byte(nil), raw...), p.Resolver)
+	p.queueDKIM(it.To, raw)
 	slog.Info("inbound processed", "spool", it.ID, "stored", n, "attachments", len(parsed.Attachments))
 	return ""
+}
+
+func (p *Processor) queueDKIM(to []string, raw []byte) {
+	p.dkimOnce.Do(func() {
+		p.dkimJobs = make(chan dkimJob, 8)
+		for i := 0; i < 2; i++ {
+			go func() {
+				for job := range p.dkimJobs {
+					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					p.Svc.RecordInboundDKIM(ctx, job.to, job.raw, p.Resolver)
+					cancel()
+				}
+			}()
+		}
+	})
+	job := dkimJob{to: append([]string(nil), to...), raw: append([]byte(nil), raw...)}
+	select {
+	case p.dkimJobs <- job:
+	default:
+		slog.Warn("inbound DKIM evidence skipped: checker busy")
+	}
 }

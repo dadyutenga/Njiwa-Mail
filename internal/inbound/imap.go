@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -16,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/njiwa-tz/mail/internal/secure"
 	"github.com/njiwa-tz/mail/internal/service"
 )
 
@@ -64,7 +64,7 @@ func PollOnce(ctx context.Context, cfg IMAPConfig, svc *service.Service) (int, e
 	if cfg.MaxBytes <= 0 {
 		cfg.MaxBytes = DefaultMaxBytes
 	}
-	c := &imapConn{r: bufio.NewReader(conn), w: conn, max: cfg.MaxBytes}
+	c := &imapConn{r: bufio.NewReader(conn), w: conn, conn: conn, max: cfg.MaxBytes}
 	if _, err := c.read(); err != nil { // greeting
 		return 0, err
 	}
@@ -86,6 +86,11 @@ func PollOnce(ctx context.Context, cfg IMAPConfig, svc *service.Service) (int, e
 	}
 	stored := 0
 	for _, uid := range uids {
+		c.refresh()
+		if n, err := c.size(uid); err == nil && cfg.MaxBytes > 0 && n > cfg.MaxBytes {
+			slog.Error("imap message exceeds size limit", "uid", uid, "bytes", n, "max", cfg.MaxBytes)
+			continue
+		}
 		raw, err := c.fetch(uid)
 		if err != nil {
 			slog.Error("imap fetch failed", "uid", uid, "err", err)
@@ -94,10 +99,11 @@ func PollOnce(ctx context.Context, cfg IMAPConfig, svc *service.Service) (int, e
 			}
 			return stored, err
 		}
-		if err := spoolRaw(svc, raw); err != nil {
+		if err := spoolRaw(svc, cfg, uid, raw); err != nil {
 			slog.Error("imap spool failed", "uid", uid, "err", err)
 			continue
 		}
+		c.refresh()
 		if err := c.cmd("UID STORE " + uid + ` +FLAGS (\Seen)`); err != nil {
 			return stored, err
 		}
@@ -107,7 +113,7 @@ func PollOnce(ctx context.Context, cfg IMAPConfig, svc *service.Service) (int, e
 	return stored, nil
 }
 
-func spoolRaw(svc *service.Service, raw []byte) error {
+func spoolRaw(svc *service.Service, cfg IMAPConfig, uid string, raw []byte) error {
 	msg, err := mail.ReadMessage(bytes.NewReader(raw))
 	if err != nil {
 		return err
@@ -122,7 +128,12 @@ func spoolRaw(svc *service.Service, raw []byte) error {
 	if from == "" || len(to) == 0 {
 		return fmt.Errorf("imap message has no envelope")
 	}
-	id := secure.NewUUID()
+	id := imapSpoolID(cfg.Host, cfg.Mailbox, uid)
+	if exists, err := svc.SpoolExists(context.Background(), id); err != nil {
+		return err
+	} else if exists {
+		return nil
+	}
 	dir := filepath.Dir(svc.SpoolFile(id))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -131,6 +142,13 @@ func spoolRaw(svc *service.Service, raw []byte) error {
 		return err
 	}
 	return svc.Spool(context.Background(), id, service.KindInbound, from, to, len(raw))
+}
+
+func imapSpoolID(host, mailbox, uid string) string {
+	sum := sha256.Sum256([]byte("imap\x00" + host + "\x00" + mailbox + "\x00" + uid))
+	sum[6] = (sum[6] & 0x0f) | 0x40
+	sum[8] = (sum[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }
 
 func firstAddr(h string) string {
@@ -145,10 +163,37 @@ func firstAddr(h string) string {
 }
 
 type imapConn struct {
-	r   *bufio.Reader
-	w   io.Writer
-	n   int
-	max int
+	r    *bufio.Reader
+	w    io.Writer
+	conn net.Conn
+	n    int
+	max  int
+}
+
+func (c *imapConn) refresh() {
+	if c.conn != nil {
+		_ = c.conn.SetDeadline(time.Now().Add(2 * time.Minute))
+	}
+}
+
+func (c *imapConn) size(uid string) (int, error) {
+	lines, err := c.cmdLines("UID FETCH " + uid + " (RFC822.SIZE)")
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range lines {
+		i := strings.Index(line, "RFC822.SIZE ")
+		if i < 0 {
+			continue
+		}
+		field := strings.TrimRight(strings.Fields(line[i+len("RFC822.SIZE "):])[0], ")")
+		n, err := strconv.Atoi(field)
+		if err != nil {
+			return 0, err
+		}
+		return n, nil
+	}
+	return 0, fmt.Errorf("imap size missing")
 }
 
 func (c *imapConn) cmd(command string) error {

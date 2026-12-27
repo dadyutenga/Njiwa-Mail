@@ -105,12 +105,19 @@ type limitListener struct {
 }
 
 func (l limitListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case l.sem <- struct{}{}:
+			return &limitConn{Conn: c, release: func() { <-l.sem }}, nil
+		default:
+			slog.Warn("relay connection refused: too many sessions", "remote", c.RemoteAddr().String())
+			c.Close()
+		}
 	}
-	l.sem <- struct{}{}
-	return &limitConn{Conn: c, release: func() { <-l.sem }}, nil
 }
 
 type limitConn struct {
