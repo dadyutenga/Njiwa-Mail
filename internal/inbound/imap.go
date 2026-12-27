@@ -145,22 +145,15 @@ func spoolRaw(svc *service.Service, cfg IMAPConfig, validity, uid string, raw []
 	}
 	path := svc.SpoolFile(id)
 	if err := writeSynced(path, raw); err != nil {
-		// A crash can leave the deterministic temp file behind. The spool row
-		// was not recorded, so remove that leftover and write again.
-		if _, statErr := os.Stat(path + ".tmp"); statErr == nil {
-			if exists, existsErr := svc.SpoolExists(context.Background(), id); existsErr != nil {
-				return existsErr
-			} else if exists {
-				return nil
-			}
-			_ = os.Remove(path + ".tmp")
-			err = writeSynced(path, raw)
-		}
-		if err != nil {
-			return err
-		}
+		return err
 	}
-	return svc.Spool(context.Background(), id, service.KindInbound, from, to, len(raw))
+	if err := svc.Spool(context.Background(), id, service.KindInbound, from, to, len(raw)); err != nil {
+		if exists, existsErr := svc.SpoolExists(context.Background(), id); existsErr == nil && exists {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 func imapUIDValidity(lines []string) string {

@@ -275,7 +275,9 @@ func countSafely(raw []byte) (n int, ok bool) {
 // writeSynced writes via a temp file, fsyncs it, renames it into place and
 // fsyncs the directory, so the message survives a crash once this returns.
 func writeSynced(path string, data []byte) error {
-	tmp := path + ".tmp"
+	// A unique temp name lets concurrent writers of the same final path
+	// proceed without deleting each other's in-progress file.
+	tmp := path + "." + secure.NewUUID() + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
