@@ -275,7 +275,10 @@ ON CONFLICT (spool_id, envelope_to) DO NOTHING`,
 		dmID := strings.TrimSpace(headerOne(p.Headers, "X-DM-Message-ID"))
 		if ref != "" || dmID != "" {
 			if _, err := tx.Exec(ctx, `UPDATE inbound_messages SET search_tsv=to_tsvector('simple', $2),
-in_reply_to_message_id=(SELECT id FROM messages WHERE environment_id=$5 AND (($3<>'' AND smtp_message_id=$3) OR ($4<>'' AND id::text=$4)) LIMIT 1) WHERE id=$1`,
+in_reply_to_message_id=COALESCE(
+  (SELECT id FROM messages WHERE environment_id=$5 AND $4 ~ '^[0-9a-fA-F-]{36}$' AND id=$4::uuid),
+  (SELECT id FROM messages WHERE environment_id=$5 AND $3<>'' AND smtp_message_id=$3 LIMIT 1)
+) WHERE id=$1`,
 				id, clean(p.Subject+" "+p.HeaderFrom+" "+p.Text, 8000), ref, dmID, r.EnvironmentID); err != nil {
 				return 0, err
 			}

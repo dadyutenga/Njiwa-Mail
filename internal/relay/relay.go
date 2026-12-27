@@ -23,6 +23,7 @@ import (
 	"net/mail"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/emersion/go-sasl"
@@ -91,10 +92,36 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		srv.Shutdown(sctx)
 	}()
 	slog.Info("smtp relay listening", "addr", l.Addr().String(), "implicit_tls", s.Implicit)
-	err := srv.Serve(l)
+	err := srv.Serve(limitListener{Listener: l, sem: make(chan struct{}, 64)})
 	if errors.Is(err, smtp.ErrServerClosed) || ctx.Err() != nil {
 		return nil
 	}
+	return err
+}
+
+type limitListener struct {
+	net.Listener
+	sem chan struct{}
+}
+
+func (l limitListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.sem <- struct{}{}
+	return &limitConn{Conn: c, release: func() { <-l.sem }}, nil
+}
+
+type limitConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *limitConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.release)
 	return err
 }
 

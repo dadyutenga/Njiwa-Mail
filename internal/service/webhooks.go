@@ -163,6 +163,22 @@ WHERE id=$1`, id, rawURL, events, enabled)
 	if tag.RowsAffected() == 0 {
 		return newErr(404, "not_found")
 	}
+	if enabled != nil && !*enabled {
+		if err := s.retireDisabledDeliveries(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// retireDisabledDeliveries takes unfinished deliveries of a disabled endpoint
+// out of the due index. They are not reported as delivered.
+func (s *Service) retireDisabledDeliveries(ctx context.Context, endpointID string) error {
+	_, err := s.Pool.Exec(ctx, `UPDATE webhook_deliveries SET state='dead', last_error='endpoint_disabled', completed_at=now(), lease_expires_at=NULL
+WHERE endpoint_id=$1 AND state IN ('pending','sending')`, endpointID)
+	if err != nil {
+		return unavailable("webhook_retire", err)
+	}
 	return nil
 }
 
@@ -360,6 +376,10 @@ WHERE id=$1 RETURNING NOT enabled AND consecutive_failures = $2, url`, endpoint,
 		if err == nil && disabled {
 			err = raiseAlert(ctx, tx, "webhook_endpoint_disabled", "Webhook endpoint disabled after repeated failures",
 				map[string]any{"endpoint_id": endpoint, "url": u, "consecutive_failures": limit})
+			if err == nil {
+				_, err = tx.Exec(ctx, `UPDATE webhook_deliveries SET state='dead', last_error='endpoint_disabled', completed_at=now(), lease_expires_at=NULL
+WHERE endpoint_id=$1 AND state IN ('pending','sending') AND id<>$2`, endpoint, d.ID)
+			}
 		}
 	}
 	if err != nil {

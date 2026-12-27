@@ -24,6 +24,7 @@ import (
 type IMAPConfig struct {
 	Host, Username, Password, Mailbox string
 	Port                              int
+	MaxBytes                          int
 }
 
 // PollLoop fetches unseen mail once a minute until ctx is cancelled.
@@ -59,7 +60,11 @@ func PollOnce(ctx context.Context, cfg IMAPConfig, svc *service.Service) (int, e
 		return 0, err
 	}
 	defer conn.Close()
-	c := &imapConn{r: bufio.NewReader(conn), w: conn}
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Minute))
+	if cfg.MaxBytes <= 0 {
+		cfg.MaxBytes = DefaultMaxBytes
+	}
+	c := &imapConn{r: bufio.NewReader(conn), w: conn, max: cfg.MaxBytes}
 	if _, err := c.read(); err != nil { // greeting
 		return 0, err
 	}
@@ -83,10 +88,15 @@ func PollOnce(ctx context.Context, cfg IMAPConfig, svc *service.Service) (int, e
 	for _, uid := range uids {
 		raw, err := c.fetch(uid)
 		if err != nil {
+			slog.Error("imap fetch failed", "uid", uid, "err", err)
+			if strings.Contains(err.Error(), "exceeds") {
+				continue
+			}
 			return stored, err
 		}
 		if err := spoolRaw(svc, raw); err != nil {
-			return stored, err
+			slog.Error("imap spool failed", "uid", uid, "err", err)
+			continue
 		}
 		if err := c.cmd("UID STORE " + uid + ` +FLAGS (\Seen)`); err != nil {
 			return stored, err
@@ -135,9 +145,10 @@ func firstAddr(h string) string {
 }
 
 type imapConn struct {
-	r *bufio.Reader
-	w io.Writer
-	n int
+	r   *bufio.Reader
+	w   io.Writer
+	n   int
+	max int
 }
 
 func (c *imapConn) cmd(command string) error {
@@ -188,6 +199,12 @@ func (c *imapConn) fetch(uid string) ([]byte, error) {
 			n, err := strconv.Atoi(line[i+1 : len(line)-1])
 			if err != nil {
 				return nil, err
+			}
+			if c.max > 0 && n > c.max {
+				if _, err := io.CopyN(io.Discard, c.r, int64(n)); err != nil {
+					return nil, err
+				}
+				return nil, fmt.Errorf("imap message exceeds %d bytes", c.max)
 			}
 			raw = make([]byte, n)
 			if _, err := io.ReadFull(c.r, raw); err != nil {

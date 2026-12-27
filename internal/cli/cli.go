@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -475,7 +476,7 @@ func runWorker(ctx context.Context, cfg *config.Config, svc *service.Service) {
 		Lease: cfg.LeaseDuration, SendTimeout: cfg.SMTP.Timeout + 5*time.Second, RetentionInterval: cfg.RetentionInterval,
 		BounceAddress: cfg.BounceAddress, VERP: cfg.BounceVERP}
 	// Webhook deliveries share the worker role: one process drains both outboxes.
-	go (&webhook.Deliverer{Svc: svc}).Run(ctx)
+	go (&webhook.Deliverer{Svc: svc, Batch: cfg.WebhookBatch, Concurrency: cfg.WebhookConcurrency, Lease: cfg.WebhookLease, Timeout: cfg.WebhookTimeout, Poll: cfg.WebhookPoll}).Run(ctx)
 	if cfg.SMTP.Configured() {
 		w.Transport = &worker.EnvTransport{ExistingSMTPTransport: &transport.ExistingSMTPTransport{SMTP: smtpTransport(cfg)},
 			Svc: svc, Cfg: *envSMTP(cfg), Failover: cfg.SMTP.FailoverHost != ""}
@@ -499,7 +500,7 @@ func runInbound(ctx context.Context, cfg *config.Config, svc *service.Service) {
 	go beat(ctx, svc, "inbound", id)
 	go (&inbound.Processor{Svc: svc}).Run(ctx)
 	if cfg.IMAPHost != "" {
-		go inbound.PollLoop(ctx, inbound.IMAPConfig{Host: cfg.IMAPHost, Port: cfg.IMAPPort, Username: cfg.IMAPUsername,
+		go inbound.PollLoop(ctx, inbound.IMAPConfig{Host: cfg.IMAPHost, Port: cfg.IMAPPort, Username: cfg.IMAPUsername, MaxBytes: cfg.InboundMaxBytes,
 			Password: cfg.IMAPPassword, Mailbox: cfg.IMAPMailbox}, svc)
 	}
 	if len(sources) == 0 {
@@ -551,13 +552,22 @@ func beat(ctx context.Context, svc *service.Service, role, id string) {
 func runScheduler(ctx context.Context, cfg *config.Config, svc *service.Service) {
 	go beat(ctx, svc, "scheduler", hostID())
 	slog.Info("scheduler started")
+	var wg sync.WaitGroup
 	every := func(d time.Duration, name string, fn func() error) {
 		if err := svc.RegisterJob(ctx, name, d); err != nil && ctx.Err() == nil {
 			slog.Warn("could not register job", "job", name, "err", err)
 		}
+		wg.Add(1)
 		go func() {
 			t := time.NewTicker(d)
 			defer t.Stop()
+			defer wg.Done()
+			// Stagger the first run so every job does not hit the database at once.
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Duration(time.Now().UnixNano()%int64(d/4+1)) + 50*time.Millisecond):
+			}
 			for {
 				started := time.Now()
 				err := fn()
@@ -670,6 +680,13 @@ func runScheduler(ctx context.Context, cfg *config.Config, svc *service.Service)
 		return err
 	})
 	<-ctx.Done()
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		slog.Warn("scheduler stopped with jobs still running")
+	}
 	slog.Info("scheduler stopped")
 }
 

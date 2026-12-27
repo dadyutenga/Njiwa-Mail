@@ -97,7 +97,9 @@ func (d *Deliverer) init() {
 				TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: d.RootCAs},
 				TLSHandshakeTimeout:    5 * time.Second,
 				ResponseHeaderTimeout:  d.Timeout,
-				DisableKeepAlives:      true,
+				MaxIdleConns:           32,
+				MaxIdleConnsPerHost:    4,
+				IdleConnTimeout:        30 * time.Second,
 				MaxResponseHeaderBytes: 16 << 10,
 			},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -105,21 +107,57 @@ func (d *Deliverer) init() {
 	})
 }
 
-// Run delivers until ctx is cancelled.
+// Run delivers until ctx is cancelled. A free slot claims the next delivery
+// immediately, so one slow endpoint does not hold the rest of a batch.
 func (d *Deliverer) Run(ctx context.Context) {
 	d.init()
+	sem := make(chan struct{}, d.Concurrency)
+	var wg sync.WaitGroup
 	for ctx.Err() == nil {
-		n, err := d.RunOnce(ctx)
+		free := d.Concurrency - len(sem)
+		if free <= 0 {
+			select {
+			case <-ctx.Done():
+			case <-time.After(d.Poll):
+			}
+			continue
+		}
+		if free > d.Batch {
+			free = d.Batch
+		}
+		batch, err := d.Svc.ClaimDeliveries(ctx, free, d.Lease)
 		if err != nil {
 			slog.Error("webhook cycle failed", "err", err)
+			select {
+			case <-ctx.Done():
+			case <-time.After(d.Poll):
+			}
+			continue
 		}
-		if n == 0 || err != nil {
+		for _, del := range batch {
+			sem <- struct{}{}
+			wg.Add(1)
+			go func(del service.Delivery) {
+				defer func() { <-sem; wg.Done() }()
+				d.deliver(ctx, del)
+			}(del)
+		}
+		if len(batch) == 0 {
 			select {
 			case <-ctx.Done():
 			case <-time.After(d.Poll):
 			}
 		}
 	}
+	wg.Wait()
+}
+
+func (d *Deliverer) deliver(ctx context.Context, del service.Delivery) {
+	ok, code, reason := d.attempt(ctx, del)
+	if err := d.Svc.FinishDelivery(context.WithoutCancel(ctx), del, ok, code, reason); err != nil {
+		slog.Error("recording webhook outcome failed", "delivery", del.ID, "err", err)
+	}
+	slog.Debug("webhook attempt", "delivery", del.ID, "event", del.EventType, "ok", ok, "status", code, "reason", reason, "attempt", del.Attempts)
 }
 
 // RunOnce claims and attempts one batch.
@@ -136,11 +174,7 @@ func (d *Deliverer) RunOnce(ctx context.Context) (int, error) {
 		wg.Add(1)
 		go func(del service.Delivery) {
 			defer func() { <-sem; wg.Done() }()
-			ok, code, reason := d.attempt(ctx, del)
-			if err := d.Svc.FinishDelivery(context.WithoutCancel(ctx), del, ok, code, reason); err != nil {
-				slog.Error("recording webhook outcome failed", "delivery", del.ID, "err", err)
-			}
-			slog.Info("webhook attempt", "delivery", del.ID, "event", del.EventType, "ok", ok, "status", code, "reason", reason, "attempt", del.Attempts)
+			d.deliver(ctx, del)
 		}(del)
 	}
 	wg.Wait()

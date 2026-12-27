@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/emersion/go-smtp"
@@ -40,6 +41,7 @@ type Server struct {
 	MaxBytes       int64
 	MaxRecipients  int
 	MaxAttachments int
+	MaxConns       int
 }
 
 // ParseSources parses a comma-separated list of IPs and CIDR ranges.
@@ -79,6 +81,32 @@ func (l filterListener) Accept() (net.Conn, error) {
 	}
 }
 
+type limitListener struct {
+	net.Listener
+	sem chan struct{}
+}
+
+func (l limitListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.sem <- struct{}{}
+	return &limitConn{Conn: c, release: func() { <-l.sem }}, nil
+}
+
+type limitConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *limitConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.release)
+	return err
+}
+
 func (s *Server) smtpServer() *smtp.Server {
 	if s.MaxBytes <= 0 {
 		s.MaxBytes = DefaultMaxBytes
@@ -116,7 +144,10 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		srv.Shutdown(sctx)
 	}()
 	slog.Info("inbound smtp listening", "addr", l.Addr().String(), "allowed_sources", len(s.AllowedSources))
-	err := srv.Serve(filterListener{Listener: l, s: s})
+	if s.MaxConns <= 0 {
+		s.MaxConns = 64
+	}
+	err := srv.Serve(limitListener{Listener: filterListener{Listener: l, s: s}, sem: make(chan struct{}, s.MaxConns)})
 	if errors.Is(err, smtp.ErrServerClosed) || ctx.Err() != nil {
 		return nil
 	}
@@ -265,10 +296,11 @@ func writeSynced(path string, data []byte) error {
 // Processor parses spooled messages: ordinary mail becomes inbound_messages,
 // DSNs become bounces.
 type Processor struct {
-	Svc   *service.Service
-	Poll  time.Duration
-	Lease time.Duration
-	Batch int
+	Svc         *service.Service
+	Poll        time.Duration
+	Lease       time.Duration
+	Batch       int
+	Concurrency int
 	// Resolver looks up DKIM keys for signed-mail evidence; nil = system DNS.
 	Resolver service.Resolver
 }
@@ -298,17 +330,28 @@ func (p *Processor) RunOnce(ctx context.Context) (int, error) {
 	if p.Batch <= 0 {
 		p.Batch = 10
 	}
+	if p.Concurrency <= 0 {
+		p.Concurrency = 4
+	}
 	items, err := p.Svc.ClaimSpool(ctx, p.Batch, p.Lease)
 	if err != nil {
 		return 0, err
 	}
+	sem := make(chan struct{}, p.Concurrency)
+	var wg sync.WaitGroup
 	for _, it := range items {
-		if code := p.process(ctx, it); code != "" {
-			if err := p.Svc.FailSpool(ctx, it, code); err != nil {
-				slog.Error("recording inbound failure failed", "spool", it.ID, "err", err)
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(it service.SpoolItem) {
+			defer func() { <-sem; wg.Done() }()
+			if code := p.process(ctx, it); code != "" {
+				if err := p.Svc.FailSpool(ctx, it, code); err != nil {
+					slog.Error("recording inbound failure failed", "spool", it.ID, "err", err)
+				}
 			}
-		}
+		}(it)
 	}
+	wg.Wait()
 	return len(items), nil
 }
 
@@ -345,7 +388,7 @@ func (p *Processor) process(ctx context.Context, it service.SpoolItem) (code str
 	}
 	// Mail from one of the project's own domains is evidence about its DKIM
 	// signing (D06). Best effort; it never affects what was stored.
-	p.Svc.RecordInboundDKIM(ctx, it.To, raw, p.Resolver)
+	go p.Svc.RecordInboundDKIM(context.WithoutCancel(ctx), append([]string(nil), it.To...), append([]byte(nil), raw...), p.Resolver)
 	slog.Info("inbound processed", "spool", it.ID, "stored", n, "attachments", len(parsed.Attachments))
 	return ""
 }
