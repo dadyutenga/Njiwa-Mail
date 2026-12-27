@@ -296,11 +296,10 @@ func writeSynced(path string, data []byte) error {
 // Processor parses spooled messages: ordinary mail becomes inbound_messages,
 // DSNs become bounces.
 type Processor struct {
-	Svc         *service.Service
-	Poll        time.Duration
-	Lease       time.Duration
-	Batch       int
-	Concurrency int
+	Svc   *service.Service
+	Poll  time.Duration
+	Lease time.Duration
+	Batch int
 	// Resolver looks up DKIM keys for signed-mail evidence; nil = system DNS.
 	Resolver service.Resolver
 }
@@ -330,28 +329,17 @@ func (p *Processor) RunOnce(ctx context.Context) (int, error) {
 	if p.Batch <= 0 {
 		p.Batch = 10
 	}
-	if p.Concurrency <= 0 {
-		p.Concurrency = 4
-	}
 	items, err := p.Svc.ClaimSpool(ctx, p.Batch, p.Lease)
 	if err != nil {
 		return 0, err
 	}
-	sem := make(chan struct{}, p.Concurrency)
-	var wg sync.WaitGroup
 	for _, it := range items {
-		sem <- struct{}{}
-		wg.Add(1)
-		go func(it service.SpoolItem) {
-			defer func() { <-sem; wg.Done() }()
-			if code := p.process(ctx, it); code != "" {
-				if err := p.Svc.FailSpool(ctx, it, code); err != nil {
-					slog.Error("recording inbound failure failed", "spool", it.ID, "err", err)
-				}
+		if code := p.process(ctx, it); code != "" {
+			if err := p.Svc.FailSpool(ctx, it, code); err != nil {
+				slog.Error("recording inbound failure failed", "spool", it.ID, "err", err)
 			}
-		}(it)
+		}
 	}
-	wg.Wait()
 	return len(items), nil
 }
 
