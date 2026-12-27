@@ -995,15 +995,17 @@ function Shell() {
             </main>
           </div>
         </div>
-        <Suspense fallback={null}>
-          {compose.open && (
+        {compose.open && (
+          <Suspense fallback={null}>
             <ComposePanel
               key={compose.nonce}
               open={compose.open}
               prefill={compose.prefill}
               onOpenChange={(open) => setCompose((c) => ({ ...c, open }))}
             />
-          )}
+          </Suspense>
+        )}
+        <Suspense fallback={null}>
           <AgentWidget />
         </Suspense>
       </div>

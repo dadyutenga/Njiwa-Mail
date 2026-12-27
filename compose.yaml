@@ -82,7 +82,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: mail
     volumes: ["pgdata:/var/lib/postgresql/data"]
-    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "effective_cache_size=256MB", "-c", "maintenance_work_mem=64MB", "-c", "max_connections=80", "-c", "work_mem=4MB"]
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "effective_cache_size=256MB", "-c", "maintenance_work_mem=64MB", "-c", "max_connections=200", "-c", "work_mem=4MB"]
     # Never published. A fixed address on Njiwa's own network lets host
     # commands (installer -record, the mta-log unit) reach it with a stable
     # DATABASE_URL: postgres://mail:<password>@${NJIWA_DB_IP}:5432/mail

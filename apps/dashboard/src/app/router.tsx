@@ -293,4 +293,6 @@ const routes: RouteObject[] = [
 ];
 
 // Every visit to an installation with no user goes to the first-run setup.
-export const router = createBrowserRouter([{ element: <SetupGate />, children: routes }]);
+export const router = createBrowserRouter([
+  { element: <SetupGate />, errorElement: <ErrorBoundary />, children: routes },
+]);
