@@ -329,14 +329,28 @@ WHERE id=$1 AND lease_token=$2::uuid AND state='submitting'`, c.ID, c.Token, lea
 // never started a submission. The claim already counted an attempt, so that
 // attempt is undone. A lost lease is left alone.
 func (s *Service) ReleaseUnsentClaim(ctx context.Context, c Claimed) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, `UPDATE messages SET
-  state = CASE WHEN attempts <= 1 THEN 'queued' ELSE 'retry_wait' END,
-  attempts = GREATEST(attempts - 1, 0),
+	// Campaign cancellation leaves submitting rows alone. If the campaign was
+	// cancelled while this claim was held, releasing it must not make the
+	// message claimable again.
+	tag, err := s.Pool.Exec(ctx, `UPDATE messages m SET
+  state = CASE
+    WHEN EXISTS (SELECT 1 FROM campaigns c WHERE c.id = m.campaign_id AND c.state = 'cancelled') THEN 'cancelled'
+    WHEN m.attempts <= 1 THEN 'queued'
+    ELSE 'retry_wait' END,
+  attempts = CASE
+    WHEN EXISTS (SELECT 1 FROM campaigns c WHERE c.id = m.campaign_id AND c.state = 'cancelled') THEN m.attempts
+    ELSE GREATEST(m.attempts - 1, 0) END,
+  payload_enc = CASE
+    WHEN EXISTS (SELECT 1 FROM campaigns c WHERE c.id = m.campaign_id AND c.state = 'cancelled') THEN NULL
+    ELSE m.payload_enc END,
+  completed_at = CASE
+    WHEN EXISTS (SELECT 1 FROM campaigns c WHERE c.id = m.campaign_id AND c.state = 'cancelled') THEN now()
+    ELSE m.completed_at END,
   next_attempt_at = now(),
   lease_token = NULL,
   lease_expires_at = NULL,
   updated_at = now()
-WHERE id=$1 AND lease_token=$2::uuid AND state='submitting'`, c.ID, c.Token)
+WHERE m.id=$1 AND m.lease_token=$2::uuid AND m.state='submitting'`, c.ID, c.Token)
 	if err != nil {
 		return false, err
 	}
