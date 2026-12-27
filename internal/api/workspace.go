@@ -1466,6 +1466,10 @@ func (s *Server) authEventStream(c fiber.Ctx, projectID string, requireOp bool, 
 // until the client goes away or StreamMax passes. A comment line every 15
 // seconds keeps proxies from closing an idle connection.
 func (s *Server) eventStream(c fiber.Ctx, next func(context.Context) ([]sseEvent, error)) streamResponse {
+	return s.eventStreamDone(next, nil)
+}
+
+func (s *Server) eventStreamDone(next func(context.Context) ([]sseEvent, error), done func()) streamResponse {
 	max, poll := s.StreamMax, s.StreamPoll
 	if max <= 0 {
 		max = 25 * time.Minute
@@ -1483,6 +1487,9 @@ func (s *Server) eventStream(c fiber.Ctx, next func(context.Context) ([]sseEvent
 		}
 		deadline := time.Now().Add(max + time.Minute)
 		return c.SendStreamWriter(func(w *bufio.Writer) {
+			if done != nil {
+				defer done()
+			}
 			if conn != nil {
 				_ = conn.SetWriteDeadline(deadline)
 			}

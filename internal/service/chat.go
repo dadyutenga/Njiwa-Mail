@@ -169,6 +169,10 @@ func (s *Service) UpdateChatWidget(ctx context.Context, sc *Scope, id string, in
 	}
 	s.chatMu.Lock()
 	delete(s.chatCache, id)
+	if s.chatGen == nil {
+		s.chatGen = map[string]uint64{}
+	}
+	s.chatGen[id]++
 	s.chatMu.Unlock()
 	return nil
 }
@@ -236,16 +240,19 @@ func (s *Service) ChatOrigins(ctx context.Context, id string) ([]string, error) 
 		s.chatMu.Unlock()
 		return append([]string(nil), hit.origins...), nil
 	}
+	gen := s.chatGen[id]
 	s.chatMu.Unlock()
 	w, err := s.chatWidget(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	s.chatMu.Lock()
-	if s.chatCache == nil {
-		s.chatCache = map[string]chatOriginHit{}
+	if s.chatGen[id] == gen {
+		if s.chatCache == nil {
+			s.chatCache = map[string]chatOriginHit{}
+		}
+		s.chatCache[id] = chatOriginHit{origins: append([]string(nil), w.Origins...), at: time.Now()}
 	}
-	s.chatCache[id] = chatOriginHit{origins: append([]string(nil), w.Origins...), at: time.Now()}
 	s.chatMu.Unlock()
 	return w.Origins, nil
 }

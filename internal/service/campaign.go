@@ -168,10 +168,10 @@ func (s *Service) CheckCampaignRecipients(ctx context.Context, sc *Scope, text s
 		return nil, err
 	}
 	for _, c := range cands {
-		switch blocked[string(c.hash)] {
-		case "suppressed":
+		switch b := blocked[string(c.hash)]; {
+		case b.Suppressed:
 			rep.Suppressed = append(rep.Suppressed, c.email)
-		case "unsubscribed":
+		case b.Unsubscribed:
 			rep.Unsubscribed = append(rep.Unsubscribed, c.email)
 		default:
 			if p.Mode == "live" && p.RestrictRecipients && !allowlisted(p.Allowlist, c.email) {
@@ -190,11 +190,15 @@ func (s *Service) CheckCampaignRecipients(ctx context.Context, sc *Scope, text s
 	return rep, nil
 }
 
-// blockedRecipients returns suppression or unsubscribe reasons for the given
+type recipientBlock struct {
+	Suppressed, Unsubscribed bool
+}
+
+// blockedRecipients returns suppression and unsubscribe flags for the given
 // recipient hashes. Lookups are batched so a large campaign check is not one
-// query per address.
-func (s *Service) blockedRecipients(ctx context.Context, envID string, hashes [][]byte) (map[string]string, error) {
-	out := map[string]string{}
+// query per address. Both flags are kept when an address is on both lists.
+func (s *Service) blockedRecipients(ctx context.Context, envID string, hashes [][]byte) (map[string]recipientBlock, error) {
+	out := map[string]recipientBlock{}
 	if len(hashes) == 0 {
 		return out, nil
 	}
@@ -203,23 +207,23 @@ func (s *Service) blockedRecipients(ctx context.Context, envID string, hashes []
 		hexes[i] = hex.EncodeToString(h)
 	}
 	rows, err := s.Pool.Query(ctx, `
-SELECT h, CASE
-  WHEN EXISTS (SELECT 1 FROM suppressions s WHERE s.environment_id=$1 AND s.recipient_hash=decode(h,'hex')) THEN 'suppressed'
-  WHEN EXISTS (SELECT 1 FROM bulk_unsubscribes u WHERE u.environment_id=$1 AND u.recipient_hash=decode(h,'hex')) THEN 'unsubscribed'
-  ELSE '' END
+SELECT h,
+  EXISTS (SELECT 1 FROM suppressions s WHERE s.environment_id=$1 AND s.recipient_hash=decode(h,'hex')),
+  EXISTS (SELECT 1 FROM bulk_unsubscribes u WHERE u.environment_id=$1 AND u.recipient_hash=decode(h,'hex'))
 FROM unnest($2::text[]) AS h`, envID, hexes)
 	if err != nil {
 		return nil, unavailable("recipient_check", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var h, reason string
-		if err := rows.Scan(&h, &reason); err != nil {
+		var h string
+		var suppressed, unsubscribed bool
+		if err := rows.Scan(&h, &suppressed, &unsubscribed); err != nil {
 			return nil, unavailable("recipient_check", err)
 		}
-		if reason != "" {
+		if suppressed || unsubscribed {
 			raw, _ := hex.DecodeString(h)
-			out[string(raw)] = reason
+			out[string(raw)] = recipientBlock{Suppressed: suppressed, Unsubscribed: unsubscribed}
 		}
 	}
 	return out, rows.Err()

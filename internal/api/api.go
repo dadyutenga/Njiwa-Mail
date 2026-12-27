@@ -56,6 +56,8 @@ type Server struct {
 	hostMu       sync.Mutex
 	hostFailed   string
 	hostFailedAt time.Time
+	chatHoldMu   sync.Mutex
+	chatHolds    map[string]int
 	// DiscoverHost is set only for a native host process; containers use the host agent.
 	DiscoverHost   func(context.Context) (*discover.Report, error)
 	DiscoveryNeeds discover.Needs

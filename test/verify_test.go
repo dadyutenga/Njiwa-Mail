@@ -50,6 +50,19 @@ func TestVerifyAddresses(t *testing.T) {
 			t.Errorf("suppression not reported: %v", m)
 		}
 	}
+	var envID string
+	e.must(e.pool.QueryRow(context.Background(), `SELECT e.id::text FROM environments e JOIN projects p ON p.id=e.project_id WHERE p.name='alpha' AND e.mode='live'`).Scan(&envID))
+	_, err := e.pool.Exec(context.Background(), `INSERT INTO bulk_unsubscribes(environment_id, recipient_hash, recipient_masked) VALUES ($1,$2,'g***@example.org')`,
+		envID, e.box.MAC("recipient", []byte("gone@example.org")))
+	e.must(err)
+	both := e.do("POST", "/v1/addresses/verify", k.live, "", map[string]any{"email": "gone@example.org"})
+	if both.Code != 200 {
+		t.Fatalf("%d %s", both.Code, both.Raw)
+	}
+	row := both.JSON["results"].([]any)[0].(map[string]any)
+	if row["suppressed"] != true || row["unsubscribed"] != true {
+		t.Fatalf("combined suppression state: %v", row)
+	}
 	// No sending scope, no verification; more than 100 addresses is refused.
 	if r := e.do("POST", "/v1/addresses/verify", k.liveRead, "", map[string]any{"email": "a@example.org"}); r.Code != 403 {
 		t.Fatalf("read-only key: %d %s", r.Code, r.Raw)

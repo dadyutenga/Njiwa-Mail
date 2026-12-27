@@ -14,8 +14,12 @@ func TestFillPlaceholdersOnce(t *testing.T) {
 }
 
 func TestPageOffsetIsCapped(t *testing.T) {
-	p := Page{Limit: 50, Offset: 50000}.norm()
-	if p.Offset != 10000 {
+	p := Page{Limit: 50, Offset: -3}.norm()
+	if p.Offset != 0 || p.Limit != 50 {
+		t.Fatalf("norm: %+v", p)
+	}
+	p = Page{Limit: 50, Offset: 50000}.norm()
+	if p.Offset != 50000 {
 		t.Fatalf("offset %d", p.Offset)
 	}
 }

@@ -154,6 +154,7 @@ type Service struct {
 
 	chatMu    sync.Mutex
 	chatCache map[string]chatOriginHit
+	chatGen   map[string]uint64
 }
 
 type settingHit struct {
@@ -275,9 +276,6 @@ func (p Page) norm() Page {
 	if p.Offset < 0 {
 		p.Offset = 0
 	}
-	if p.Offset > 10000 {
-		p.Offset = 10000
-	}
 	return p
 }
 
@@ -301,6 +299,9 @@ func (s *Service) maps(ctx context.Context, sql string, args ...any) ([]map[stri
 // page is maps with LIMIT/OFFSET appended; it reports whether more rows exist.
 func (s *Service) page(ctx context.Context, pg Page, sql string, args ...any) ([]map[string]any, bool, error) {
 	pg = pg.norm()
+	if pg.Offset > 10000 {
+		return []map[string]any{}, false, nil
+	}
 	n := len(args)
 	sql += fmt.Sprintf(" LIMIT $%d OFFSET $%d", n+1, n+2)
 	out, err := s.maps(ctx, sql, append(args, pg.Limit+1, pg.Offset)...)

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/njiwa-tz/mail/internal/db"
 	"github.com/njiwa-tz/mail/internal/installation"
@@ -42,7 +43,16 @@ func (s *Service) settingInt(ctx context.Context, key string) int {
 	s.setMu.Unlock()
 	var raw []byte
 	n := d.def
-	if err := s.Pool.QueryRow(ctx, `SELECT value FROM settings WHERE key=$1`, key).Scan(&raw); err == nil {
+	err := s.Pool.QueryRow(ctx, `SELECT value FROM settings WHERE key=$1`, key).Scan(&raw)
+	if err != nil && !errors.Is(err, db.ErrNoRows) {
+		// A failed read must not be cached. require_mfa stays enforced until
+		// the database answers again.
+		if key == "require_mfa" {
+			return 1
+		}
+		return d.def
+	}
+	if err == nil {
 		var v int
 		if json.Unmarshal(raw, &v) == nil && v >= d.min && v <= d.max {
 			n = v

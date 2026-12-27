@@ -50,11 +50,12 @@ func (s *Service) VerifyAddresses(ctx context.Context, envID string, emails []st
 		if !out[i].Syntax {
 			continue
 		}
-		switch blocked[string(hashes[hi])] {
-		case "suppressed":
+		b := blocked[string(hashes[hi])]
+		if b.Suppressed {
 			out[i].Suppressed = true
 			out[i].Reasons = append(out[i].Reasons, "suppressed")
-		case "unsubscribed":
+		}
+		if b.Unsubscribed {
 			out[i].Unsubscribed = true
 		}
 		hi++

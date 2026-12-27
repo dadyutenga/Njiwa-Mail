@@ -200,7 +200,12 @@ func checkContactLimitTx(ctx context.Context, tx *db.Tx, projectID string) error
 }
 
 func contactLimitTx(ctx context.Context, tx *db.Tx, projectID string) (limit, n int, err error) {
-	if err := tx.QueryRow(ctx, `SELECT max_contacts, (SELECT count(*) FROM contacts WHERE project_id=$1) FROM projects WHERE id=$1`, projectID).Scan(&limit, &n); err != nil {
+	// Lock the project so a concurrent create or import cannot pass the same
+	// count and push the project over max_contacts.
+	if err := tx.QueryRow(ctx, `SELECT max_contacts FROM projects WHERE id=$1 FOR UPDATE`, projectID).Scan(&limit); err != nil {
+		return 0, 0, unavailable("contact_limit", err)
+	}
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM contacts WHERE project_id=$1`, projectID).Scan(&n); err != nil {
 		return 0, 0, unavailable("contact_limit", err)
 	}
 	return limit, n, nil
