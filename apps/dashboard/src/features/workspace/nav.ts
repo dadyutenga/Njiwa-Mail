@@ -54,7 +54,12 @@ export type NavItem = {
   /** Opens the public documentation site in a new tab instead of a page here. */
   external?: "docs";
 };
-export type NavGroup = { label: string; items: NavItem[] };
+export type NavGroup = {
+  label: string;
+  items: NavItem[];
+  /** Secondary groups start collapsed unless one of their routes is active. */
+  collapsible?: boolean;
+};
 
 export const navGroups: NavGroup[] = [
   {
@@ -65,30 +70,26 @@ export const navGroups: NavGroup[] = [
     ],
   },
   {
-    label: "Agents",
-    items: [{ path: "agent", label: "Agent", icon: Bot }],
-  },
-  {
     label: "Mail",
     items: [
       { path: "inbox", label: "Inbox", icon: Inbox, badge: "unread" },
       { path: "sent", label: "Sent", icon: Send },
-      { path: "captures", label: "Sandbox", icon: TestTube2 },
-    ],
-  },
-  {
-    label: "Audience",
-    items: [
       {
         path: "contacts",
         label: "Campaigns & Audience",
         icon: Contact,
         also: ["bulk", "scheduled", "newsletters"],
       },
+      { path: "captures", label: "Sandbox", icon: TestTube2 },
     ],
   },
   {
+    label: "Agents",
+    items: [{ path: "agent", label: "Agent", icon: Bot }],
+  },
+  {
     label: "Forms",
+    collapsible: true,
     items: [
       { path: "forms", label: "Forms", icon: ClipboardList, feature: "forms" },
       { path: "forms/submissions", label: "Form inbox", icon: MessageSquareText, feature: "forms" },
@@ -97,6 +98,7 @@ export const navGroups: NavGroup[] = [
   },
   {
     label: "Chat",
+    collapsible: true,
     items: [
       { path: "chat", label: "Live chat", icon: MessagesSquare, feature: "chat" },
       { path: "chat/conversations", label: "Conversations", icon: MessageCircle, feature: "chat" },
@@ -106,21 +108,23 @@ export const navGroups: NavGroup[] = [
   },
   {
     label: "Workspace",
+    collapsible: true,
     items: [
       { path: "domains", label: "Domains", icon: Globe },
-      { path: "members", label: "Members", icon: Users },
-      { path: "dns-guide", label: "DNS setup guide", icon: HelpCircle },
       { path: "mailboxes", label: "Mailboxes", icon: Mailbox },
       { path: "senders", label: "Sender addresses", icon: UserRoundCheck },
       { path: "templates", label: "Templates", icon: FileText },
       { path: "automations", label: "Automations", icon: Bot },
+      { path: "members", label: "Members", icon: Users },
       { path: "suppressions", label: "Suppressions", icon: ShieldBan },
       { path: "verify", label: "Check addresses", icon: ScanSearch },
       { path: "complaints", label: "Complaints", icon: AlertOctagon },
+      { path: "dns-guide", label: "DNS setup guide", icon: HelpCircle },
     ],
   },
   {
     label: "Developers",
+    collapsible: true,
     items: [
       { path: "keys", label: "API keys", icon: KeyRound },
       { path: "relay", label: "SMTP relay", icon: Cable },
@@ -133,6 +137,7 @@ export const navGroups: NavGroup[] = [
   },
   {
     label: "Admin",
+    collapsible: true,
     items: [
       { path: "projects", label: "Projects", icon: FolderKanban },
       { path: "users", label: "Users", icon: Users, operator: true },

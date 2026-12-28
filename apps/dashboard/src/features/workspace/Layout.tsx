@@ -26,26 +26,20 @@ import { docsHome, welcomeLinks } from "@/features/welcome/config";
 import {
   Check,
   ChevronDown,
+  ChevronRight,
   ExternalLink,
   FileText,
   Globe,
-  Home,
   KeyRound,
-  LifeBuoy,
   Mail,
   Mailbox,
   Menu,
-  MessagesSquare,
   PanelLeft,
   PanelLeftClose,
   PenSquare,
   Plus,
   Search,
-  Settings,
-  Sparkles,
-  UserPlus,
   UserRoundCheck,
-  X,
   type LucideIcon,
 } from "lucide-react";
 import { usePhrase } from "@/features/i18n/i18n";
@@ -58,7 +52,6 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { admin, AdminError } from "@/lib/admin-api";
 import { useAuth } from "@/features/auth/auth";
-import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 import {
   rememberWorkspace,
@@ -163,7 +156,7 @@ function useSegment() {
   return { segment: parts[2] ?? "dashboard", rest: parts.slice(2) };
 }
 
-function WorkspaceSwitcher({ compact }: { compact?: boolean }) {
+function WorkspaceSwitcher() {
   const phrase = usePhrase();
   const { project } = useWorkspace();
   const { segment } = useSegment();
@@ -179,32 +172,17 @@ function WorkspaceSwitcher({ compact }: { compact?: boolean }) {
     navigate(`/p/${encodeURIComponent(p)}/${segment}`);
   };
   const list = (projects.data ?? []).filter((p) => p.name.toLowerCase().includes(q.toLowerCase()));
-  const initial = (project.trim()[0] ?? "N").toUpperCase();
   return (
     <>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <button
-            className={cn(
-              "flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-1.5 py-1.5 text-left text-sm transition hover:bg-foreground/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              compact && "justify-center px-0",
-            )}
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1.5 text-left text-sm transition hover:bg-foreground/[0.05] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             aria-label={phrase("Switch project")}
           >
-            <span
-              className="grid size-7 shrink-0 place-items-center rounded-lg bg-foreground text-xs font-semibold text-background shadow-xs"
-              aria-hidden
-            >
-              {initial}
-            </span>
-            {!compact && (
-              <>
-                <span className="min-w-0 flex-1 truncate font-semibold text-foreground">
-                  {project}
-                </span>
-                <ChevronDown size={15} className="shrink-0 text-muted-foreground" />
-              </>
-            )}
+            <BrandIcon size={22} className="shrink-0" />
+            <span className="min-w-0 flex-1 truncate font-semibold text-foreground">{project}</span>
+            <ChevronDown size={14} className="shrink-0 text-muted-foreground" />
           </button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-72 p-2">
@@ -256,118 +234,24 @@ function WorkspaceSwitcher({ compact }: { compact?: boolean }) {
   );
 }
 
-// ---------------------------------------------------------------- rail + sidebar
-
-type RailSection = "home" | "ai" | "channels" | "settings";
-
-const railGroups: Record<RailSection, string[] | null> = {
-  home: null, // show full workspace navigation on Home
-  ai: ["Agents", "Workspace"],
-  channels: ["Mail", "Audience", "Forms", "Chat"],
-  settings: ["Workspace", "Developers", "Admin"],
-};
-
-const railItems: {
-  id: RailSection;
-  label: string;
-  icon: LucideIcon;
-  defaultPath: string;
-}[] = [
-  { id: "home", label: "Home", icon: Home, defaultPath: "dashboard" },
-  { id: "ai", label: "Agent", icon: Sparkles, defaultPath: "agent" },
-  { id: "channels", label: "Inbox", icon: MessagesSquare, defaultPath: "inbox" },
-  { id: "settings", label: "Settings", icon: Settings, defaultPath: "settings" },
-];
-
-function SidebarPromoCard({
-  onDismiss,
-  onExplore,
-}: {
-  onDismiss: () => void;
-  onExplore: () => void;
-}) {
-  const phrase = usePhrase();
-  const { project } = useWorkspace();
-  const initial = (project.trim()[0] ?? "N").toUpperCase();
-  return (
-    <div className="relative rounded-2xl border border-border/80 bg-background p-3 shadow-xs">
-      <div className="flex items-center justify-between gap-2">
-        <span className="rounded-md bg-blue-500/12 px-2 py-0.5 text-[11px] font-semibold text-blue-700 dark:text-blue-300">
-          {phrase("New")}
-        </span>
-        <button
-          type="button"
-          onClick={onDismiss}
-          aria-label={phrase("Dismiss")}
-          className="rounded-md p-0.5 text-muted-foreground transition hover:bg-muted hover:text-foreground"
-        >
-          <X size={14} />
-        </button>
-      </div>
-      <button
-        type="button"
-        onClick={onExplore}
-        className="mt-2 block w-full text-left focus-visible:outline-none"
-      >
-        <p className="text-[13px] font-medium leading-snug text-foreground">
-          {phrase("Navigation made easy.")}
-        </p>
-        <p className="text-[13px] leading-snug text-muted-foreground">
-          {phrase("Explore what's new")}
-        </p>
-        <div
-          aria-hidden
-          className="mt-2.5 overflow-hidden rounded-xl border border-border/60 bg-gradient-to-br from-blue-100/80 via-indigo-50/70 to-sky-100/80 p-2.5 dark:from-blue-950/50 dark:via-indigo-950/40 dark:to-slate-900/60"
-        >
-          <div className="rounded-lg border border-border/60 bg-background p-2 dark:border-white/10">
-            <div className="flex items-center gap-1.5 text-[10px] font-semibold text-foreground">
-              <span className="grid size-4 place-items-center rounded bg-foreground text-[9px] text-background">
-                {initial}
-              </span>
-              <span className="truncate">{project}</span>
-            </div>
-            <div className="mt-2 flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <Home size={11} />
-              <span className="inline-flex items-center gap-1 rounded-full bg-foreground/[0.07] px-2 py-0.5 font-medium text-foreground">
-                <Sparkles size={10} />
-                {phrase("Agent")}
-              </span>
-              <Search size={11} />
-            </div>
-            <div className="mt-2 flex items-center gap-1.5 text-[10px] text-foreground/80">
-              <PenSquare size={10} />
-              <span>{phrase("Compose")}</span>
-            </div>
-          </div>
-        </div>
-      </button>
-    </div>
-  );
-}
+// ---------------------------------------------------------------- sidebar
 
 const Sidebar = memo(function Sidebar({
-  rail = "home",
   onCollapse,
   onNavigate,
 }: {
-  rail?: RailSection;
   onCollapse?: () => void;
   onNavigate?: () => void;
 }) {
-  const currentPage = useLocation().pathname.split("/")[3] ?? "";
+  const { pathname } = useLocation();
+  const currentPath = pathname.split("/").slice(3).join("/");
+  const currentPage = pathname.split("/")[3] ?? "";
   const { user } = useAuth();
   const phrase = usePhrase();
   const { to, api, info } = useWorkspace();
-  const navigate = useNavigate();
   const key = useWsKey();
   const compose = useCompose();
-  const [promoDismissed, setPromoDismissed] = useState(() => {
-    try {
-      return localStorage.getItem("njiwa_nav_promo_v1") === "1";
-    } catch {
-      return false;
-    }
-  });
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const unread = useQuery({
     queryKey: key("unread"),
     queryFn: ({ signal }) => api.get<{ total: number }>("/inbox/unread", { signal }),
@@ -377,18 +261,92 @@ const Sidebar = memo(function Sidebar({
     queryKey: key("checklist"),
     queryFn: () => api.get<{ complete: boolean }>("/checklist"),
   });
-  const allowedGroups = railGroups[rail];
-  const dismissPromo = () => {
-    setPromoDismissed(true);
-    try {
-      localStorage.setItem("njiwa_nav_promo_v1", "1");
-    } catch {
-      // ignore storage errors
-    }
-  };
+
+  const visibleGroups = useMemo(
+    () =>
+      navGroups
+        .map((g) => ({
+          ...g,
+          items: g.items
+            .filter((i) => !(i.path === "setup" && checklist.data?.complete))
+            .filter((i) => !i.operator || user?.installation_operator !== false)
+            .filter((i) => i.feature !== "forms" || info?.forms_enabled)
+            .filter((i) => i.feature !== "chat" || info?.chat_enabled)
+            .filter((i) => i.external !== "docs" || !!welcomeLinks.docs),
+        }))
+        .filter((g) => g.items.length > 0),
+    [checklist.data?.complete, user?.installation_operator, info?.forms_enabled, info?.chat_enabled],
+  );
+
+  const primaryItems = useMemo(
+    () => visibleGroups.filter((g) => !g.collapsible).flatMap((g) => g.items),
+    [visibleGroups],
+  );
+  const secondaryGroups = useMemo(
+    () => visibleGroups.filter((g) => g.collapsible),
+    [visibleGroups],
+  );
+
+  const isItemActive = (path: string, also?: string[]) =>
+    currentPath === path ||
+    currentPath.startsWith(path + "/") ||
+    Boolean(also?.includes(currentPage));
+
+  const toggleGroup = (label: string, currentlyOpen: boolean) =>
+    setOpenGroups((prev) => ({ ...prev, [label]: !currentlyOpen }));
+
+  const renderItem = ({
+    path,
+    label,
+    icon: Icon,
+    badge,
+    external,
+    also,
+  }: (typeof primaryItems)[number]) => (
+    <li key={path}>
+      {external === "docs" ? (
+        <a
+          href={docsHome()}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={onNavigate}
+          className="flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-foreground/75 transition hover:bg-foreground/[0.05] hover:text-foreground"
+        >
+          <Icon size={16} className="shrink-0" />
+          <span className="flex-1 truncate">{phrase(label)}</span>
+          <ExternalLink size={12} className="text-muted-foreground" aria-hidden />
+        </a>
+      ) : (
+        <NavLink
+          to={to(path)}
+          onClick={onNavigate}
+          className={({ isActive }) =>
+            cn(
+              "flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition",
+              isActive || also?.includes(currentPage)
+                ? "bg-foreground/[0.08] text-foreground"
+                : "text-foreground/75 hover:bg-foreground/[0.04] hover:text-foreground",
+            )
+          }
+        >
+          <Icon size={16} className="shrink-0" />
+          <span className="flex-1 truncate">{phrase(label)}</span>
+          {badge === "unread" && !!unread.data?.total && (
+            <span
+              className="rounded-full bg-primary/15 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-foreground"
+              aria-label={`${unread.data.total} unread`}
+            >
+              {unread.data.total}
+            </span>
+          )}
+        </NavLink>
+      )}
+    </li>
+  );
+
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-1 px-2 pt-3 pb-2">
+      <div className="flex h-14 items-center gap-1 border-b border-border/60 px-2.5">
         <WorkspaceSwitcher />
         {onCollapse && (
           <Button
@@ -403,7 +361,7 @@ const Sidebar = memo(function Sidebar({
         )}
       </div>
 
-      <div className="px-3 pb-3">
+      <div className="px-2.5 pt-3 pb-2">
         <button
           type="button"
           onClick={() => {
@@ -411,129 +369,46 @@ const Sidebar = memo(function Sidebar({
             compose.open();
           }}
           aria-label={phrase("Compose")}
-          className="flex w-full items-center gap-2.5 rounded-xl border border-border/90 bg-background px-3 py-2 text-sm font-medium text-foreground shadow-xs transition hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex w-full items-center gap-2 rounded-lg border border-border/80 bg-background px-3 py-1.5 text-sm font-medium text-foreground shadow-2xs transition hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <PenSquare size={16} className="shrink-0" />
+          <PenSquare size={15} className="shrink-0" />
           <span>{phrase("Compose")}</span>
         </button>
       </div>
 
       <nav
         aria-label={phrase("Main navigation")}
-        className="flex-1 space-y-4 overflow-y-auto px-3 pb-4"
+        className="flex-1 space-y-4 overflow-y-auto px-2.5 py-2"
       >
-        {navGroups
-          .filter((g) => !allowedGroups || allowedGroups.includes(g.label))
-          .map((g) => {
-            const items = g.items
-              .filter((i) => !(i.path === "setup" && checklist.data?.complete))
-              .filter((i) => !i.operator || user?.installation_operator !== false)
-              .filter((i) => i.feature !== "forms" || info?.forms_enabled)
-              .filter((i) => i.feature !== "chat" || info?.chat_enabled)
-              .filter((i) => i.external !== "docs" || !!welcomeLinks.docs);
-            if (items.length === 0) return null;
-            return (
-              <div key={g.label}>
-                <p className="mb-1 px-2.5 text-[11px] font-medium text-muted-foreground/85">
-                  {phrase(g.label)}
-                </p>
-                <ul className="space-y-0.5">
-                  {items.map(({ path, label, icon: Icon, badge, external, also }) => (
-                    <li key={path}>
-                      {external === "docs" ? (
-                        <a
-                          href={docsHome()}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={onNavigate}
-                          className="flex items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-sm font-medium text-foreground/75 transition hover:bg-foreground/[0.05] hover:text-foreground"
-                        >
-                          <Icon size={17} className="shrink-0" />
-                          <span className="flex-1 truncate">{phrase(label)}</span>
-                          <ExternalLink size={13} className="text-muted-foreground" aria-hidden />
-                        </a>
-                      ) : (
-                        <NavLink
-                          to={to(path)}
-                          onClick={onNavigate}
-                          className={({ isActive }) =>
-                            cn(
-                              "flex items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-sm font-medium transition",
-                              isActive || also?.includes(currentPage)
-                                ? "bg-foreground/[0.07] text-foreground"
-                                : "text-foreground/75 hover:bg-foreground/[0.04] hover:text-foreground",
-                            )
-                          }
-                        >
-                          <Icon size={17} className="shrink-0" />
-                          <span className="flex-1 truncate">{phrase(label)}</span>
-                          {badge === "unread" && !!unread.data?.total && (
-                            <span
-                              className="rounded-full bg-blue-500/15 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-blue-700 dark:text-blue-300"
-                              aria-label={`${unread.data.total} unread`}
-                            >
-                              {unread.data.total}
-                            </span>
-                          )}
-                        </NavLink>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            );
-          })}
-      </nav>
+        <ul className="space-y-0.5">{primaryItems.map(renderItem)}</ul>
 
-      <div className="mt-auto space-y-2 border-t border-border/60 p-3">
-        {!promoDismissed && (
-          <SidebarPromoCard
-            onDismiss={dismissPromo}
-            onExplore={() => {
-              onNavigate?.();
-              navigate(to("agent"));
-            }}
-          />
+        {secondaryGroups.length > 0 && (
+          <div className="space-y-1 border-t border-border/60 pt-3">
+            {secondaryGroups.map((g) => {
+              const hasActive = g.items.some((i) => isItemActive(i.path, i.also));
+              const isOpen = openGroups[g.label] ?? hasActive;
+              return (
+                <div key={g.label}>
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    onClick={() => toggleGroup(g.label, isOpen)}
+                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-foreground/[0.04] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <span>{phrase(g.label)}</span>
+                    {isOpen ? (
+                      <ChevronDown size={14} className="shrink-0" aria-hidden />
+                    ) : (
+                      <ChevronRight size={14} className="shrink-0" aria-hidden />
+                    )}
+                  </button>
+                  {isOpen && <ul className="mt-0.5 space-y-0.5">{g.items.map(renderItem)}</ul>}
+                </div>
+              );
+            })}
+          </div>
         )}
-        <div className="space-y-0.5 pt-1">
-          <NavLink
-            to={to("members")}
-            onClick={onNavigate}
-            className="flex items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-sm font-medium text-foreground/80 transition hover:bg-foreground/[0.05] hover:text-foreground"
-          >
-            <UserPlus size={16} className="shrink-0" />
-            <span>{phrase("Add members")}</span>
-          </NavLink>
-          {welcomeLinks.docs ? (
-            <a
-              href={docsHome()}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={onNavigate}
-              className="flex items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-sm font-medium text-foreground/80 transition hover:bg-foreground/[0.05] hover:text-foreground"
-            >
-              <LifeBuoy size={16} className="shrink-0" />
-              <span>{phrase("Help")}</span>
-              <span className="rounded-md bg-blue-500/12 px-1.5 py-0.5 text-[11px] font-semibold text-blue-700 dark:text-blue-300">
-                {phrase("Docs")}
-              </span>
-            </a>
-          ) : (
-            <NavLink
-              to={to("dns-guide")}
-              onClick={onNavigate}
-              className="flex items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-sm font-medium text-foreground/80 transition hover:bg-foreground/[0.05] hover:text-foreground"
-            >
-              <LifeBuoy size={16} className="shrink-0" />
-              <span>{phrase("Help")}</span>
-            </NavLink>
-          )}
-        </div>
-        <div className="flex items-center justify-between pt-1">
-          <UserMenu />
-          <NotificationBell />
-        </div>
-      </div>
+      </nav>
     </div>
   );
 });
@@ -854,13 +729,10 @@ function RouteFocus() {
 
 function Shell() {
   const phrase = usePhrase();
-  const { project, to } = useWorkspace();
-  const navigate = useNavigate();
-  const [rail, setRail] = useState<RailSection>("home");
-  const [compact, setCompact] = useState(false);
+  const { project } = useWorkspace();
+  const [collapsed, setCollapsed] = useState(false);
   const [mobile, setMobile] = useState(false);
-  const isMobile = useIsMobile();
-  const handleCollapse = useCallback(() => setCompact(true), []);
+  const handleCollapse = useCallback(() => setCollapsed(true), []);
   const handleCloseMobile = useCallback(() => setMobile(false), []);
   const [compose, setCompose] = useState<{
     open: boolean;
@@ -875,70 +747,25 @@ function Shell() {
   return (
     <ComposeContext.Provider value={composeCtx}>
       <RouteFocus />
-      <div className="min-h-screen bg-[var(--od-app-sidebar)] text-foreground">
+      <div className="min-h-screen bg-background text-foreground">
         <a
           href="#main"
           className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded focus:bg-background focus:p-2"
         >
           {phrase("Skip to content")}
         </a>
-        <aside
-          aria-label={phrase("Workspace sidebar")}
-          className={cn(
-            "fixed inset-y-0 left-0 z-20 hidden bg-[var(--od-app-sidebar)] md:flex",
-            compact ? "w-14" : "w-[18.5rem]",
-          )}
-        >
-          {/* Left icon rail */}
-          <div className="flex w-14 shrink-0 flex-col items-center gap-2 border-r border-border/60 py-3">
-            <Link
-              to={to("dashboard")}
-              aria-label="Njiwa-Mail"
-              title="Njiwa-Mail"
-              className="mb-1 flex size-9 items-center justify-center rounded-xl transition-colors hover:bg-foreground/[0.06]"
-            >
-              <BrandIcon size={26} />
-            </Link>
-            {railItems.map(({ id, label, icon: Icon, defaultPath }) => {
-              const active = rail === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  title={phrase(label)}
-                  aria-label={phrase(label)}
-                  aria-pressed={active}
-                  onClick={() => {
-                    setRail(id);
-                    if (compact) setCompact(false);
-                    navigate(to(defaultPath));
-                  }}
-                  className={cn(
-                    "grid size-10 place-items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    active
-                      ? "bg-foreground/[0.08] text-foreground"
-                      : "text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground",
-                  )}
-                >
-                  <Icon size={19} />
-                </button>
-              );
-            })}
-          </div>
+        {!collapsed && (
+          <aside
+            aria-label={phrase("Workspace sidebar")}
+            className="fixed inset-y-0 left-0 z-20 hidden w-60 border-r border-border/60 bg-[var(--od-app-sidebar)] md:block"
+          >
+            <Sidebar onCollapse={handleCollapse} />
+          </aside>
+        )}
 
-          {/* Contextual workspace sidebar */}
-          {!compact && (
-            <div className="flex w-60 flex-col overflow-hidden">
-              <Sidebar rail={rail} onCollapse={handleCollapse} />
-            </div>
-          )}
-        </aside>
-
-        <div
-          className={cn("min-h-screen md:py-2 md:pr-2", compact ? "md:pl-14" : "md:pl-[18.5rem]")}
-        >
-          <div className="flex min-h-screen flex-col bg-background md:min-h-[calc(100vh-1rem)] md:rounded-2xl md:border md:border-border/70">
-            <header className="sticky top-0 z-10 flex h-14 items-center gap-2 border-b border-border/60 bg-background px-3 sm:px-6 md:rounded-t-2xl">
+        <div className={cn("min-h-screen", !collapsed && "md:pl-60")}>
+          <div className="flex min-h-screen flex-col bg-background">
+            <header className="sticky top-0 z-10 flex h-14 items-center gap-2 border-b border-border/60 bg-background px-3 sm:px-6">
               <Sheet open={mobile} onOpenChange={setMobile}>
                 <Button
                   variant="ghost"
@@ -951,23 +778,23 @@ function Shell() {
                 </Button>
                 <SheetContent
                   side="left"
-                  className="w-72 overflow-y-auto bg-[var(--od-app-sidebar)] p-0"
+                  className="w-64 overflow-y-auto bg-[var(--od-app-sidebar)] p-0"
                 >
                   <SheetTitle className="sr-only">Njiwa-Mail</SheetTitle>
                   <SheetDescription className="sr-only">
                     {phrase("Choose a page to navigate to.")}
                   </SheetDescription>
-                  <Sidebar rail="home" onNavigate={handleCloseMobile} />
+                  <Sidebar onNavigate={handleCloseMobile} />
                 </SheetContent>
               </Sheet>
-              {compact && (
+              {collapsed && (
                 <Button
                   variant="ghost"
                   size="icon"
                   className="hidden md:inline-flex"
                   aria-label={phrase("Toggle sidebar")}
                   aria-expanded={false}
-                  onClick={() => setCompact(false)}
+                  onClick={() => setCollapsed(false)}
                 >
                   <PanelLeft size={18} />
                 </Button>
@@ -978,12 +805,8 @@ function Shell() {
                 <GlobalSearch />
                 <LanguageSwitcher />
                 <ThemeToggle />
-                {(compact || isMobile) && (
-                  <>
-                    <NotificationBell />
-                    <UserMenu />
-                  </>
-                )}
+                <NotificationBell />
+                <UserMenu />
               </div>
             </header>
             <main
