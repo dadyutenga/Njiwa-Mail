@@ -123,10 +123,20 @@ const SLASH_COMMANDS: {
   { type: "heading", level: 1, label: "Heading 1", hint: "Large section title", icon: Heading1 },
   { type: "heading", level: 2, label: "Heading 2", hint: "Subheading", icon: Heading2 },
   { type: "text", label: "Text", hint: "Plain paragraph block", icon: Type },
-  { type: "button", label: "Button", hint: "Call-to-action link button", icon: RectangleHorizontal },
+  {
+    type: "button",
+    label: "Button",
+    hint: "Call-to-action link button",
+    icon: RectangleHorizontal,
+  },
   { type: "image", label: "Image", hint: "Embed an image by URL", icon: ImageIcon },
   { type: "code", label: "Verification code", hint: "Highlighted OTP / code box", icon: KeyRound },
-  { type: "callout", label: "Callout", hint: "Highlighted info or note box", icon: MessageSquareText },
+  {
+    type: "callout",
+    label: "Callout",
+    hint: "Highlighted info or note box",
+    icon: MessageSquareText,
+  },
   { type: "divider", label: "Divider", hint: "Horizontal rule", icon: Minus },
   { type: "spacer", label: "Spacer", hint: "Vertical spacing", icon: MoveVertical },
 ];
@@ -339,7 +349,10 @@ export function TemplateStudio({
       return;
     }
     const target = currentDoc.blocks.find((b) => b.id === selectedBlockId);
-    if (target && (target.type === "text" || target.type === "heading" || target.type === "callout")) {
+    if (
+      target &&
+      (target.type === "text" || target.type === "heading" || target.type === "callout")
+    ) {
       updateBlock(target.id, { text: target.text + token });
       return;
     }
@@ -632,9 +645,7 @@ export function TemplateStudio({
                   size="sm"
                   destructive={false}
                   title={
-                    draft
-                      ? `${phrase("Publish")} v${draft.version}?`
-                      : `${phrase("Publish")}?`
+                    draft ? `${phrase("Publish")} v${draft.version}?` : `${phrase("Publish")}?`
                   }
                   description={phrase(
                     "Published versions can never be changed. Applications that do not pin a version start using it at once.",

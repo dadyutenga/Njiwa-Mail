@@ -275,7 +275,12 @@ const Sidebar = memo(function Sidebar({
             .filter((i) => i.external !== "docs" || !!welcomeLinks.docs),
         }))
         .filter((g) => g.items.length > 0),
-    [checklist.data?.complete, user?.installation_operator, info?.forms_enabled, info?.chat_enabled],
+    [
+      checklist.data?.complete,
+      user?.installation_operator,
+      info?.forms_enabled,
+      info?.chat_enabled,
+    ],
   );
 
   const primaryItems = useMemo(
