@@ -65,6 +65,7 @@ import {
   compileVisualDoc,
   createBlock,
   createEmptyDoc,
+  localeHasRawHtml,
   newBlockId,
   parseVisualDoc,
   TEMPLATE_PRESETS,
@@ -177,6 +178,8 @@ export function TemplateStudio({
 
   const [mode, setMode] = useState<"visual" | "code">("visual");
   const [locale, setLocale] = useState("en");
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
   const [newLang, setNewLang] = useState("");
   const [style, setStyle] = useState("");
   const [content, setContent] = useState<Record<string, Content>>({ en: { ...emptyContent } });
@@ -216,29 +219,33 @@ export function TemplateStudio({
     setStyle(latest.style ?? "");
 
     const parsedDocs: Record<string, VisualDoc> = {};
-    let hasRawOnlyEn = false;
     for (const [loc, c] of Object.entries(loadedContent)) {
       const parsed = parseVisualDoc(c.html ?? "");
       if (parsed) {
         parsedDocs[loc] = parsed;
-      } else if (!(c.html ?? "").trim() && !(c.text ?? "").trim()) {
-        parsedDocs[loc] = createEmptyDoc();
       } else {
-        // Legacy or raw HTML template — keep empty visual doc and default to code mode on en
+        // Legacy or raw HTML has no visual document. Keep an empty canvas and
+        // edit the stored markup in code view so a later visual commit cannot
+        // replace it with a blank layout.
         parsedDocs[loc] = createEmptyDoc();
-        if (loc === "en") hasRawOnlyEn = true;
       }
     }
     setDocsByLocale(parsedDocs);
-    setShowPreviewText(Boolean(parsedDocs.en?.previewText));
-    setShowReplyTo(Boolean(parsedDocs.en?.replyTo));
-    setMode(hasRawOnlyEn ? "code" : "visual");
+    const activeLocale = localeRef.current;
+    const active = loadedContent[activeLocale] ?? loadedContent.en ?? emptyContent;
+    const raw = localeHasRawHtml(active.html, active.text);
+    setShowPreviewText(
+      !raw && Boolean(parsedDocs[activeLocale]?.previewText ?? parsedDocs.en?.previewText),
+    );
+    setShowReplyTo(!raw && Boolean(parsedDocs[activeLocale]?.replyTo ?? parsedDocs.en?.replyTo));
+    setMode(raw ? "code" : "visual");
     setSelectedBlockId(null);
     setDirty(false);
   }, [latest]);
 
   const currentDoc = docsByLocale[locale] ?? createEmptyDoc();
   const currentContent = content[locale] ?? emptyContent;
+  const rawHtml = localeHasRawHtml(currentContent.html, currentContent.text);
   const languages = useMemo(
     () => ["en", ...Object.keys(content).filter((l) => l !== "en")],
     [content],
@@ -276,6 +283,8 @@ export function TemplateStudio({
   }, [previewOpen, api, id, versionForPreview, locale, sample, schema, q.dataUpdatedAt]);
 
   const commitDoc = (nextDoc: VisualDoc) => {
+    // Compiling the empty visual canvas would wipe imported or hand-written HTML.
+    if (localeHasRawHtml(content[locale]?.html, content[locale]?.text)) return;
     const compiled = compileVisualDoc(nextDoc);
     setDocsByLocale((prev) => ({ ...prev, [locale]: nextDoc }));
     setContent((prev) => ({
@@ -394,9 +403,11 @@ export function TemplateStudio({
   const addLanguage = () => {
     const l = newLang.trim().toLowerCase().replace("_", "-");
     if (!/^[a-z]{2,3}(-[a-z0-9]{2,8})?$/.test(l)) return;
-    if (!content[l]) setContent((prev) => ({ ...prev, [l]: { ...emptyContent } }));
+    const existing = content[l];
+    if (!existing) setContent((prev) => ({ ...prev, [l]: { ...emptyContent } }));
     if (!docsByLocale[l]) setDocsByLocale((prev) => ({ ...prev, [l]: createEmptyDoc() }));
     setLocale(l);
+    setMode(existing && localeHasRawHtml(existing.html, existing.text) ? "code" : "visual");
     setNewLang("");
     setAddLangOpen(false);
   };
@@ -442,7 +453,7 @@ export function TemplateStudio({
 
   const updateDefaultSender = async (email: string) => {
     await run(
-      () => api.send(`/templates/${id}`, "PATCH", { default_sender: email }),
+      () => api.send(`/templates/${id}/default-sender`, "PUT", { email }),
       email ? `${phrase("Sender saved")}: ${email}` : phrase("Default sender cleared."),
     );
     refresh();
@@ -518,6 +529,11 @@ export function TemplateStudio({
                         type="button"
                         onClick={() => {
                           setLocale(l);
+                          const next = content[l] ?? emptyContent;
+                          const nextRaw = localeHasRawHtml(next.html, next.text);
+                          setMode(nextRaw ? "code" : "visual");
+                          setShowPreviewText(!nextRaw && Boolean(docsByLocale[l]?.previewText));
+                          setShowReplyTo(!nextRaw && Boolean(docsByLocale[l]?.replyTo));
                           setAddLangOpen(false);
                         }}
                         className={cn(
@@ -677,7 +693,11 @@ export function TemplateStudio({
                 title={phrase("Visual editor")}
                 aria-label={phrase("Visual editor")}
                 aria-pressed={mode === "visual"}
-                onClick={() => setMode("visual")}
+                disabled={rawHtml}
+                onClick={() => {
+                  if (rawHtml) return;
+                  setMode("visual");
+                }}
                 className={cn(
                   "grid size-8 place-items-center rounded-lg transition",
                   mode === "visual"
@@ -897,16 +917,18 @@ export function TemplateStudio({
                         </option>
                       ))}
                     </select>
-                    <button
-                      type="button"
-                      onClick={() => setShowReplyTo((v) => !v)}
-                      className="text-xs font-medium text-zinc-500 transition hover:text-zinc-900"
-                    >
-                      Reply-To
-                    </button>
+                    {!rawHtml && (
+                      <button
+                        type="button"
+                        onClick={() => setShowReplyTo((v) => !v)}
+                        className="text-xs font-medium text-zinc-500 transition hover:text-zinc-900"
+                      >
+                        Reply-To
+                      </button>
+                    )}
                   </div>
 
-                  {showReplyTo && (
+                  {showReplyTo && !rawHtml && (
                     <div className="flex items-center gap-3 border-t border-zinc-100 py-1.5">
                       <span className="w-16 shrink-0 text-xs font-medium text-zinc-500">
                         Reply-To
@@ -933,16 +955,18 @@ export function TemplateStudio({
                       placeholder={phrase("Write a subject line…")}
                       className="min-w-0 flex-1 bg-transparent text-sm font-medium text-zinc-900 outline-none placeholder:text-zinc-400"
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowPreviewText((v) => !v)}
-                      className="shrink-0 text-xs font-medium text-zinc-500 transition hover:text-zinc-900"
-                    >
-                      {phrase("Preview text")}
-                    </button>
+                    {!rawHtml && (
+                      <button
+                        type="button"
+                        onClick={() => setShowPreviewText((v) => !v)}
+                        className="shrink-0 text-xs font-medium text-zinc-500 transition hover:text-zinc-900"
+                      >
+                        {phrase("Preview text")}
+                      </button>
+                    )}
                   </div>
 
-                  {showPreviewText && (
+                  {showPreviewText && !rawHtml && (
                     <div className="flex items-center gap-3 border-t border-zinc-100 py-1.5">
                       <span className="w-16 shrink-0 text-xs font-medium text-zinc-500">
                         {phrase("Preview")}
@@ -1349,6 +1373,13 @@ export function TemplateStudio({
                     className="mx-auto mt-5 max-w-3xl space-y-4"
                     onClick={(e) => e.stopPropagation()}
                   >
+                    {rawHtml && (
+                      <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                        {phrase(
+                          "This language is stored as HTML. Edit it here so the original markup is kept.",
+                        )}
+                      </p>
+                    )}
                     <div className="grid gap-4 lg:grid-cols-2">
                       <Field label={phrase("HTML body")}>
                         <textarea

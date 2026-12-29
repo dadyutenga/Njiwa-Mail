@@ -22,7 +22,7 @@ import {
   type Row,
 } from "../ui";
 import { cn } from "@/lib/utils";
-import { compileVisualDoc, createEmptyDoc } from "./templates/template-blocks";
+import { compileVisualDoc, createBlock, createEmptyDoc } from "./templates/template-blocks";
 import { TemplateStudio } from "./templates/TemplateStudio";
 
 export function Templates() {
@@ -187,12 +187,14 @@ function NewTemplateDialog({
             if (!valid) return setError(phrase("Lowercase letters, digits and dashes."));
             try {
               const r = await api.send<{ id: string }>("/templates", "POST", { slug, description });
-              const initial = compileVisualDoc(createEmptyDoc());
+              const starter = createEmptyDoc();
+              starter.blocks = [createBlock("text")];
+              const initial = compileVisualDoc(starter);
               await api.send(`/templates/${r.id}/draft`, "PUT", {
                 variable_schema: [],
                 content: {
                   en: {
-                    subject: "",
+                    subject: "Untitled",
                     text: initial.text,
                     html: initial.html,
                   },

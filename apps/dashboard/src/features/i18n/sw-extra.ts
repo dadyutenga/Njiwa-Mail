@@ -1703,6 +1703,8 @@ export const swExtra: Record<string, string> = {
   "Show inspector": "Onyesha kidhibiti",
   "Start from a clean layout and customize any block or style.":
     "Anza na mpangilio safi na ubadilishe sehemu au mtindo wowote.",
+  "This language is stored as HTML. Edit it here so the original markup is kept.":
+    "Lugha hii imehifadhiwa kama HTML. Ihariri hapa ili alama asili zibaki.",
   "Upload HTML": "Pakia HTML",
   "Visual editor": "Kihariri cha kuona",
   Width: "Upana",

@@ -453,6 +453,14 @@ function encodeDocMeta(doc: VisualDoc): string {
   return DOC_MARKER_PREFIX + btoa(bin) + DOC_MARKER_SUFFIX;
 }
 
+/** True when this locale has stored HTML/text that the visual editor cannot round-trip. */
+export function localeHasRawHtml(html: string | undefined, text: string | undefined): boolean {
+  const h = html ?? "";
+  const t = text ?? "";
+  if (parseVisualDoc(h)) return false;
+  return Boolean(h.trim() || t.trim());
+}
+
 export function parseVisualDoc(html: string): VisualDoc | null {
   const start = html.indexOf(DOC_MARKER_PREFIX);
   if (start === -1) return null;
