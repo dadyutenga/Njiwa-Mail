@@ -52,6 +52,10 @@ func TestSenderLimitsReplyToDisableAndTemplatePin(t *testing.T) {
 	e.admOK(admin, "PUT", wsBase+"/templates/"+tid+"/draft", map[string]any{"variable_schema": []any{}, "content": map[string]any{"en": map[string]any{"subject": "Hi", "html": "<p>Hi</p>", "text": "Hi"}}})
 	e.admOK(admin, "POST", wsBase+"/templates/"+tid+"/versions/1/publish", nil)
 	e.admOK(admin, "PUT", wsBase+"/templates/"+tid+"/default-sender", map[string]any{"email": secondSender})
+	got := e.admOK(admin, "GET", wsBase+"/templates/"+tid, nil).JSON
+	if str(got, "default_sender") != secondSender {
+		t.Fatalf("GET template default_sender: %v", got["default_sender"])
+	}
 	pinned := map[string]any{"to": testRcpt, "template": "welcome"}
 	r = e.post(k.sbx, idem("pinned"), pinned)
 	if r.Code != 202 {

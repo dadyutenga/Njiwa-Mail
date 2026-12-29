@@ -361,7 +361,7 @@ func (s *Service) GetTemplate(ctx context.Context, id string) (map[string]any, e
 	if !uuidRe.MatchString(id) {
 		return nil, newErr(404, "not_found")
 	}
-	t, err := s.one(ctx, `SELECT t.id::text AS id, t.slug, t.description, p.name AS project, t.archived, t.default_ttl_seconds, t.max_ttl_seconds, t.created_at
+	t, err := s.one(ctx, `SELECT t.id::text AS id, t.slug, t.description, p.name AS project, t.archived, t.default_ttl_seconds, t.max_ttl_seconds, t.created_at, t.default_sender
 FROM templates t LEFT JOIN projects p ON p.id=t.project_id WHERE t.id=$1`, id)
 	if err != nil {
 		return nil, err
