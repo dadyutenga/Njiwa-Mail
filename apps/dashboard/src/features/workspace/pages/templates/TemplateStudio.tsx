@@ -65,6 +65,7 @@ import {
   compileVisualDoc,
   createBlock,
   createEmptyDoc,
+  localeVisualOutOfSync,
   newBlockId,
   parseVisualDoc,
   TEMPLATE_PRESETS,
@@ -185,7 +186,15 @@ export function TemplateStudio({
   });
   const [schema, setSchema] = useState<VarSpec[]>([]);
   const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
+  const editSeq = useRef(0);
   const [busy, setBusy] = useState(false);
+  const markDirty = () => {
+    dirtyRef.current = true;
+    editSeq.current += 1;
+    setDirty(true);
+  };
 
   // Studio UI states
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
@@ -210,6 +219,9 @@ export function TemplateStudio({
   // Sync loaded template version into local state
   useEffect(() => {
     if (!latest) return;
+    // A refetch after save, sender changes, or archive must not replace edits
+    // that are still only in the editor.
+    if (dirtyRef.current) return;
     const loadedContent: Record<string, Content> = { en: { ...emptyContent }, ...latest.content };
     setContent(loadedContent);
     setSchema(latest.variable_schema ?? []);
@@ -232,13 +244,20 @@ export function TemplateStudio({
     setDocsByLocale(parsedDocs);
     setShowPreviewText(Boolean(parsedDocs.en?.previewText));
     setShowReplyTo(Boolean(parsedDocs.en?.replyTo));
-    setMode(hasRawOnlyEn ? "code" : "visual");
+    const active = loadedContent.en ?? emptyContent;
+    const drifted = localeVisualOutOfSync(active.html, active.text);
+    setMode(hasRawOnlyEn || drifted ? "code" : "visual");
     setSelectedBlockId(null);
+    dirtyRef.current = false;
     setDirty(false);
   }, [latest]);
 
   const currentDoc = docsByLocale[locale] ?? createEmptyDoc();
   const currentContent = content[locale] ?? emptyContent;
+  const visualOutOfSync = localeVisualOutOfSync(currentContent.html, currentContent.text);
+  useEffect(() => {
+    if (visualOutOfSync) setMode("code");
+  }, [visualOutOfSync]);
   const languages = useMemo(
     () => ["en", ...Object.keys(content).filter((l) => l !== "en")],
     [content],
@@ -276,13 +295,16 @@ export function TemplateStudio({
   }, [previewOpen, api, id, versionForPreview, locale, sample, schema, q.dataUpdatedAt]);
 
   const commitDoc = (nextDoc: VisualDoc) => {
+    // Code-view edits can leave a studio marker whose compiled canvas is stale.
+    // Recompiling that canvas would wipe the hand-edited HTML or text.
+    if (localeVisualOutOfSync(content[locale]?.html, content[locale]?.text)) return;
     const compiled = compileVisualDoc(nextDoc);
     setDocsByLocale((prev) => ({ ...prev, [locale]: nextDoc }));
     setContent((prev) => ({
       ...prev,
       [locale]: { ...(prev[locale] ?? emptyContent), html: compiled.html, text: compiled.text },
     }));
-    setDirty(true);
+    markDirty();
   };
 
   const updateContentField = (field: keyof Content, value: string) => {
@@ -290,7 +312,7 @@ export function TemplateStudio({
       ...prev,
       [locale]: { ...(prev[locale] ?? emptyContent), [field]: value },
     }));
-    setDirty(true);
+    markDirty();
   };
 
   const updatePage = (patch: Partial<PageStyle>) => {
@@ -380,7 +402,7 @@ export function TemplateStudio({
     setShowPreviewText(Boolean(doc.previewText));
     setSelectedBlockId(null);
     setMode("visual");
-    setDirty(true);
+    markDirty();
     setPresetsOpen(false);
   };
 
@@ -407,6 +429,7 @@ export function TemplateStudio({
   };
 
   const saveDraft = async (): Promise<boolean> => {
+    const seq = editSeq.current;
     setBusy(true);
     const c: Record<string, Content> = { en: content.en };
     for (const [l, v] of Object.entries(content))
@@ -418,7 +441,10 @@ export function TemplateStudio({
     );
     setBusy(false);
     if (ok) {
-      setDirty(false);
+      if (editSeq.current === seq) {
+        dirtyRef.current = false;
+        setDirty(false);
+      }
       refresh();
       return true;
     }
@@ -518,6 +544,8 @@ export function TemplateStudio({
                         type="button"
                         onClick={() => {
                           setLocale(l);
+                          const next = content[l] ?? emptyContent;
+                          if (localeVisualOutOfSync(next.html, next.text)) setMode("code");
                           setAddLangOpen(false);
                         }}
                         className={cn(
@@ -677,7 +705,11 @@ export function TemplateStudio({
                 title={phrase("Visual editor")}
                 aria-label={phrase("Visual editor")}
                 aria-pressed={mode === "visual"}
-                onClick={() => setMode("visual")}
+                disabled={visualOutOfSync}
+                onClick={() => {
+                  if (visualOutOfSync) return;
+                  setMode("visual");
+                }}
                 className={cn(
                   "grid size-8 place-items-center rounded-lg transition",
                   mode === "visual"
@@ -897,16 +929,18 @@ export function TemplateStudio({
                         </option>
                       ))}
                     </select>
-                    <button
-                      type="button"
-                      onClick={() => setShowReplyTo((v) => !v)}
-                      className="text-xs font-medium text-zinc-500 transition hover:text-zinc-900"
-                    >
-                      Reply-To
-                    </button>
+                    {!visualOutOfSync && (
+                      <button
+                        type="button"
+                        onClick={() => setShowReplyTo((v) => !v)}
+                        className="text-xs font-medium text-zinc-500 transition hover:text-zinc-900"
+                      >
+                        Reply-To
+                      </button>
+                    )}
                   </div>
 
-                  {showReplyTo && (
+                  {showReplyTo && !visualOutOfSync && (
                     <div className="flex items-center gap-3 border-t border-zinc-100 py-1.5">
                       <span className="w-16 shrink-0 text-xs font-medium text-zinc-500">
                         Reply-To
@@ -933,16 +967,18 @@ export function TemplateStudio({
                       placeholder={phrase("Write a subject line…")}
                       className="min-w-0 flex-1 bg-transparent text-sm font-medium text-zinc-900 outline-none placeholder:text-zinc-400"
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowPreviewText((v) => !v)}
-                      className="shrink-0 text-xs font-medium text-zinc-500 transition hover:text-zinc-900"
-                    >
-                      {phrase("Preview text")}
-                    </button>
+                    {!visualOutOfSync && (
+                      <button
+                        type="button"
+                        onClick={() => setShowPreviewText((v) => !v)}
+                        className="shrink-0 text-xs font-medium text-zinc-500 transition hover:text-zinc-900"
+                      >
+                        {phrase("Preview text")}
+                      </button>
+                    )}
                   </div>
 
-                  {showPreviewText && (
+                  {showPreviewText && !visualOutOfSync && (
                     <div className="flex items-center gap-3 border-t border-zinc-100 py-1.5">
                       <span className="w-16 shrink-0 text-xs font-medium text-zinc-500">
                         {phrase("Preview")}
@@ -1349,6 +1385,13 @@ export function TemplateStudio({
                     className="mx-auto mt-5 max-w-3xl space-y-4"
                     onClick={(e) => e.stopPropagation()}
                   >
+                    {visualOutOfSync && (
+                      <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                        {phrase(
+                          "This language no longer matches the visual editor. Edit it in code view so those changes are kept.",
+                        )}
+                      </p>
+                    )}
                     <div className="grid gap-4 lg:grid-cols-2">
                       <Field label={phrase("HTML body")}>
                         <textarea
@@ -1377,7 +1420,7 @@ export function TemplateStudio({
                         value={style}
                         onChange={(e) => {
                           setStyle(e.target.value);
-                          setDirty(true);
+                          markDirty();
                         }}
                       >
                         <option value="">{phrase("None")}</option>
@@ -1407,7 +1450,7 @@ export function TemplateStudio({
                     undeclared={undeclared}
                     onSchemaChange={(next) => {
                       setSchema(next);
-                      setDirty(true);
+                      markDirty();
                     }}
                     onInsertVariable={insertVariable}
                     disabled={shared}

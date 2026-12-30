@@ -453,6 +453,14 @@ function encodeDocMeta(doc: VisualDoc): string {
   return DOC_MARKER_PREFIX + btoa(bin) + DOC_MARKER_SUFFIX;
 }
 
+/** True when HTML still carries a studio document that no longer matches the stored bodies. */
+export function localeVisualOutOfSync(html: string | undefined, text: string | undefined): boolean {
+  const parsed = parseVisualDoc(html ?? "");
+  if (!parsed) return false;
+  const compiled = compileVisualDoc(parsed);
+  return compiled.html !== (html ?? "") || compiled.text !== (text ?? "");
+}
+
 export function parseVisualDoc(html: string): VisualDoc | null {
   const start = html.indexOf(DOC_MARKER_PREFIX);
   if (start === -1) return null;

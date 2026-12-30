@@ -1701,6 +1701,8 @@ export const swExtra: Record<string, string> = {
   "Set image URL in the right panel": "Weka kiungo cha picha kwenye paneli ya kulia",
   "Short summary shown in inbox list…": "Muhtasari mfupi unaoonekana kwenye orodha ya kikasha…",
   "Show inspector": "Onyesha kidhibiti",
+  "This language no longer matches the visual editor. Edit it in code view so those changes are kept.":
+    "Lugha hii hailingani tena na kihariri cha kuona. Ihariri katika mwonekano wa msimbo ili mabadiliko hayo yabaki.",
   "Start from a clean layout and customize any block or style.":
     "Anza na mpangilio safi na ubadilishe sehemu au mtindo wowote.",
   "Upload HTML": "Pakia HTML",
